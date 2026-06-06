@@ -10,11 +10,12 @@ void loop() {}
 #include "camera.h"
 #include "tasks.h"
 #include "config.h"
+#include <esp_task_wdt.h>
 
 void setup() {
     Serial.begin(115200);
     delay(1000);
-    Serial.println("M3: 4-task framework boot");
+    Serial.println("M7: full system boot");
 
     servo_driver_init();
     if (camera_init() != 0) {
@@ -29,12 +30,14 @@ void setup() {
     xTaskCreate(task_web_entry,     "web",  TASK_STACK_WEB,     nullptr, TASK_PRIO_WEB,     nullptr);
     xTaskCreate(task_debug_entry,   "dbg",  TASK_STACK_DEBUG,   nullptr, TASK_PRIO_DEBUG,   nullptr);
 
+    esp_task_wdt_init(10, true);  // 10s timeout, panic on trigger
+    esp_task_wdt_add(nullptr);    // 当前 loop task
+
     Serial.println("tasks created, control loop running");
 }
 
 void loop() {
-    // 所有实际工作在 FreeRTOS 任务中
-    // loop 留空做 idle（M7 加看门狗喂狗）
+    esp_task_wdt_reset();
     delay(1000);
 }
 #endif

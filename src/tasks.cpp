@@ -31,37 +31,69 @@ void task_control_entry(void* arg) {
               CTRL_OUT_MIN_RAD, CTRL_OUT_MAX_RAD, CTRL_DERIV_LPF_ALPHA);
     const double dt = 1.0 / CTRL_PERIOD_HZ;
 
+    SystemState state = SystemState::INIT;
+    unsigned long no_ball_frames = 0;
+    unsigned long out_of_bounds_frames = 0;
+    BallPos last_pos = {0, 0, 0};
+    int decay_frames = 0;
+
     while (true) {
-        if (xSemaphoreTake(sem_frame_ready, portMAX_DELAY) == pdTRUE) {
-            int w, h;
-            const uint16_t* buf = camera_get_latest(&w, &h);
+        if (xSemaphoreTake(sem_frame_ready, portMAX_DELAY) != pdTRUE) continue;
 
-            BallPos pos;
-            bool found = vision_find_ball(buf, w, h, &pos);
+        int w, h;
+        const uint16_t* buf = camera_get_latest(&w, &h);
+        BallPos pos;
+        bool found = vision_find_ball(buf, w, h, &pos);
 
-            double ax = 0, ay = 0;
-            if (found) {
-                ax = pid_x.update(0.0, pos.x_norm, dt);
-                ay = pid_y.update(0.0, pos.y_norm, dt);
-            } else {
-                pid_x.reset();
-                pid_y.reset();
+        BallPos pos_use = pos;
+        if (!found) {
+            no_ball_frames++;
+            if (decay_frames < STATE_DECAY_CAP_FRAMES) {
+                pos_use = last_pos;
+                last_pos.x_norm *= STATE_DECAY_PER_FRAME;
+                last_pos.y_norm *= STATE_DECAY_PER_FRAME;
+                decay_frames++;
             }
-
-            double angles[3];
-            control_inverse_kinematics(ax, ay, angles);
-            servo_driver_set_angles(angles);
-
-            StateSnapshot snap = {};
-            snap.state = found ? SystemState::BALANCE : SystemState::NO_BALL;
-            snap.x_norm = pos.x_norm;
-            snap.y_norm = pos.y_norm;
-            snap.alpha_x = ax;
-            snap.alpha_y = ay;
-            for (int i = 0; i < 3; i++) snap.angles_deg[i] = angles[i];
-            snap.timestamp_ms = millis();
-            snapshot_set(snap);
+        } else {
+            no_ball_frames = 0;
+            decay_frames = 0;
+            last_pos = pos;
         }
+
+        bool in_bounds = (pos_use.x_norm*pos_use.x_norm + pos_use.y_norm*pos_use.y_norm)
+                          < STATE_FAULT_RADIUS_NORM * STATE_FAULT_RADIUS_NORM;
+        if (in_bounds) out_of_bounds_frames = 0;
+        else out_of_bounds_frames++;
+
+        StateInput input = {found, in_bounds, no_ball_frames, out_of_bounds_frames};
+        state = state_transition(state, input);
+
+        double ax = 0, ay = 0;
+        if (state == SystemState::BALANCE) {
+            ax = pid_x.update(0.0, pos_use.x_norm, dt);
+            ay = pid_y.update(0.0, pos_use.y_norm, dt);
+        } else {
+            pid_x.reset();
+            pid_y.reset();
+        }
+
+        double angles[3];
+        if (state == SystemState::BALANCE) {
+            control_inverse_kinematics(ax, ay, angles);
+        } else {
+            angles[0] = angles[1] = angles[2] = GEOM_THETA0;
+        }
+        servo_driver_set_angles(angles);
+
+        StateSnapshot snap = {};
+        snap.state = state;
+        snap.x_norm = pos_use.x_norm;
+        snap.y_norm = pos_use.y_norm;
+        snap.alpha_x = ax;
+        snap.alpha_y = ay;
+        for (int i = 0; i < 3; i++) snap.angles_deg[i] = angles[i];
+        snap.timestamp_ms = millis();
+        snapshot_set(snap);
     }
 }
 
