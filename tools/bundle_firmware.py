@@ -158,11 +158,18 @@ def run_pio_hook(target, source, env) -> None:
 
 # PIO SCons hook 注册: 顶层导入即执行
 # extra_scripts = post:tools/xxx.py 会让 SCons 在构建后 import 本模块,
-# 此时 Import("env") 一定可用。我们用 env.AddPostAction 注册 buildprog 之后的回调。
+# 此时 Import("env") 一定可用。我们用 env.AddPostAction 注册回调。
 # 顶层 Import 在 CLI 模式下不可用, 用 try/except 守卫确保 CLI 模式可独立运行。
+#
+# 注意: SCons 的 env.AddPostAction("buildprog", ...) 只在 buildprog 目标实际
+# 被重建时才触发。当源码未变化、SCons 命中 buildprog 的缓存时, post action
+# 会被跳过 — 即使我们希望每次 `pio run` 都重新打包 firmware_bundled.bin。
+# 修复方案: 把 hook 挂到 PIO 自带的 `checkprogsize` 目标上 — 它是 PlatformIO
+# 内部用 AlwaysBuild 包装的 alias, 每次 `pio run` 都会执行 (用于打印
+# "Checking size ..."), 因此我们的打包动作会随之触发。
 try:
     Import("env")  # noqa: F821 — PlatformIO 注入
-    env.AddPostAction("buildprog", run_pio_hook)
+    env.AddPostAction("checkprogsize", run_pio_hook)
 except NameError:
     # CLI 模式: Import 未定义, 跳过 PIO hook 注册; 由下方 if __name__ 分支接管
     pass
