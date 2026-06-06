@@ -27,20 +27,40 @@ D:/Project/esp32/RollingBallBalancingSystem/
 │   ├── config.h                    # 所有常量（引脚/HSV 阈值/PID/几何）
 │   ├── camera.h / .cpp             # OV2640 + 双缓冲
 │   ├── vision.h / .cpp             # find_ball（算法 M3 实验定）
-│   ├── control.h / .cpp            # PID 类 + 逆运动学
+│   ├── control.h / .cpp            # PID 类 + 逆/正运动学
 │   ├── servo_driver.h / .cpp       # LEDC PWM
-│   ├── web_stream.h / .cpp         # MJPEG HTTP
+│   ├── web_stream.h / .cpp         # HTTP 状态页（v1 无图）
 │   ├── debug.h / .cpp              # 串口状态帧
 │   └── state.h / .cpp              # 状态机
 ├── test/                           # PC 单元测试
-│   ├── test_pid/test_pid.cpp
+│   ├── test_smoke/test_smoke.cpp
+│   ├── test_servo/test_servo.cpp
 │   ├── test_ik/test_ik.cpp
 │   ├── test_forward_kine/test_forward_kine.cpp
-│   └── test_vision_synth/test_vision_synth.cpp
+│   ├── test_pid/test_pid.cpp
+│   ├── test_state/test_state.cpp
+│   ├── test_vision_synth/test_vision_synth.cpp
+│   └── test_vision_candidates/     # M3 算法评估（保留历史）
 └── docs/superpowers/
     ├── specs/2026-06-06-...md      # 已存在
     └── plans/2026-06-06-...md      # 本文件
 ```
+
+## 用户需自备的硬件
+
+| 项目 | 备注 |
+|---|---|
+| ESP32-CAM (AI-Thinker) × 1 | 已在手 |
+| MG90S 舵机 × 3 | 已在手 |
+| 6mm 钢珠 × 1 | 已在手 |
+| 100mm 直径透明亚克力圆板 × 1 | 已在手 |
+| 5V/3A 适配器 × 1 | 已在手 |
+| 连杆机构（自行设计/打印） | 装配时定 |
+| 舵机支架 + 底座（自行设计/打印） | 装配时定 |
+| 相机固定臂（板下，板下 50mm） | 自行设计/打印 |
+| 水平仪（小气泡式，**用户自备**） | Task 4.3 验证板水平用 |
+| 跳线 / 杜邦线 | 接线 |
+| 烙铁（可选，连接电源和舵机） | 或用接线端子 |
 
 **关键约定（来自 spec）：**
 - `config.h` 是唯一调参入口
@@ -270,33 +290,27 @@ git commit -m "M2: config.h with all constants (GPIO/PWM/geometry/control/state)
 ## Task 2.2：写舵机角度→PWM 转换函数（纯函数 TDD）
 
 **Files:**
-- Create: `src/servo_driver.h`（仅声明转换函数）
+- Create: `src/servo_driver.h`（仅声明，无实现）
+- Create: `src/servo_driver.cpp`（实现 angle_to_duty）
 - Create: `test/test_servo/test_servo.cpp`
 
-- [ ] **Step 1：写 servo_driver.h 头（只暴露纯函数）**
+- [ ] **Step 1：写 servo_driver.h（仅声明）**
 
 `src/servo_driver.h`:
 ```cpp
 #pragma once
+#include <stdint.h>
 #include "config.h"
 
+void servo_driver_init();
+void servo_driver_set_angles(const double angles_deg[3]);
+void servo_driver_disarm();
+
 // 把舵机角度（度）转成 LEDC duty（16-bit 数值）
-// 中位角 90° → SERVO_PWM_NEUTRAL_US (1500us) → duty 中点
-inline uint32_t angle_to_duty(float angle_deg) {
-    // 把 [0, 180] 映射到 [SERVO_PWM_MIN_US, SERVO_PWM_MAX_US]
-    float pulse_us = SERVO_PWM_MIN_US
-                   + (angle_deg / 180.0f) * (SERVO_PWM_MAX_US - SERVO_PWM_MIN_US);
-    // 把脉宽 (us) 转成 LEDC duty count
-    // duty_max = 2^RES_BITS，周期 = 1e6/FREQ_HZ us
-    constexpr float period_us = 1000000.0f / SERVO_PWM_FREQ_HZ;
-    constexpr float duty_max = (float)(1 << SERVO_PWM_RES_BITS);
-    return (uint32_t)(pulse_us / period_us * duty_max);
-}
+uint32_t angle_to_duty(float angle_deg);
 ```
 
-> 这部分是 `inline` 在头文件，方便 PC 测试时直接 include。后面 Task 2.3 把非纯函数（init/set_angles/disarm）放到 .cpp。
-
-- [ ] **Step 2：写 PC 单元测试**
+- [ ] **Step 2：写失败的 PC 单元测试**
 
 `test/test_servo/test_servo.cpp`:
 ```cpp
@@ -310,22 +324,22 @@ void test_angle_to_duty_neutral(void) {
     // 90° → 1500us → duty 中点
     uint32_t duty = angle_to_duty(90.0f);
     // 50Hz 周期 20000us，duty_max = 65536
-    // 1500us / 20000us * 65536 = 49152
-    TEST_ASSERT_EQUAL_UINT32(49152, duty);
+    // 1500us / 20000us * 65536 = 4915.2 → 4915 (truncated)
+    TEST_ASSERT_EQUAL_UINT32(4915, duty);
 }
 
 void test_angle_to_duty_min(void) {
     // 0° → 1000us
     uint32_t duty = angle_to_duty(0.0f);
-    // 1000us / 20000us * 65536 = 32768
-    TEST_ASSERT_EQUAL_UINT32(32768, duty);
+    // 1000us / 20000us * 65536 = 3276.8 → 3276
+    TEST_ASSERT_EQUAL_UINT32(3276, duty);
 }
 
 void test_angle_to_duty_max(void) {
     // 180° → 2000us
     uint32_t duty = angle_to_duty(180.0f);
-    // 2000us / 20000us * 65536 = 65535
-    TEST_ASSERT_EQUAL_UINT32(65535, duty);
+    // 2000us / 20000us * 65536 = 6553.6 → 6553
+    TEST_ASSERT_EQUAL_UINT32(6553, duty);
 }
 
 int main(int argc, char **argv) {
@@ -337,16 +351,38 @@ int main(int argc, char **argv) {
 }
 ```
 
-- [ ] **Step 3：跑测试**
+- [ ] **Step 3：跑测试 — 验证失败（链接错误）**
 
 Run: `cd "D:/Project/esp32/RollingBallBalancingSystem" && pio test -e native`
+Expected: FAIL — `undefined reference to angle_to_duty`
+
+- [ ] **Step 4：写实现**
+
+`src/servo_driver.cpp`:
+```cpp
+#include "servo_driver.h"
+
+uint32_t angle_to_duty(float angle_deg) {
+    // 把 [0, 180] 映射到 [SERVO_PWM_MIN_US, SERVO_PWM_MAX_US]
+    float pulse_us = SERVO_PWM_MIN_US
+                   + (angle_deg / 180.0f) * (SERVO_PWM_MAX_US - SERVO_PWM_MIN_US);
+    // 把脉宽 (us) 转成 LEDC duty count
+    constexpr float period_us = 1000000.0f / SERVO_PWM_FREQ_HZ;
+    constexpr float duty_max = (float)(1 << SERVO_PWM_RES_BITS);
+    return (uint32_t)(pulse_us / period_us * duty_max);
+}
+```
+
+- [ ] **Step 5：跑测试 — 验证通过**
+
+Run: `pio test -e native`
 Expected: 3 个测试全 PASS。
 
-- [ ] **Step 4：commit**
+- [ ] **Step 6：commit**
 
 ```bash
-git add src/servo_driver.h test/test_servo/test_servo.cpp
-git commit -m "M2: servo angle-to-duty conversion (pure function, unit tested)"
+git add src/servo_driver.h src/servo_driver.cpp test/test_servo/test_servo.cpp
+git commit -m "M2: servo angle-to-duty conversion (TDD, red->green)"
 ```
 
 ---
@@ -354,13 +390,12 @@ git commit -m "M2: servo angle-to-duty conversion (pure function, unit tested)"
 ## Task 2.3：写舵机 init / set_angles / disarm（硬件绑定）
 
 **Files:**
-- Create: `src/servo_driver.cpp`
+- Modify: `src/servo_driver.cpp`（已有 angle_to_duty，加其余函数）
 
-- [ ] **Step 1：写 servo_driver.cpp（实现非纯函数部分）**
+- [ ] **Step 1：扩展 servo_driver.cpp**
 
-`src/servo_driver.cpp`:
+编辑 `src/servo_driver.cpp` — 在 angle_to_duty 实现之后加：
 ```cpp
-#include "servo_driver.h"
 #include <Arduino.h>
 
 // 通道分配
@@ -385,10 +420,10 @@ void servo_driver_init() {
     armed = true;
 }
 
-void servo_driver_set_angles(float angles_deg[3]) {
+void servo_driver_set_angles(const double angles_deg[3]) {
     if (!armed) return;
     for (int i = 0; i < 3; i++) {
-        ledcWrite(ledc_channels[i], angle_to_duty(angles_deg[i]));
+        ledcWrite(ledc_channels[i], angle_to_duty((float)angles_deg[i]));
     }
 }
 
@@ -400,25 +435,16 @@ void servo_driver_disarm() {
 }
 ```
 
-- [ ] **Step 2：把声明加到 servo_driver.h**
-
-编辑 `src/servo_driver.h` — 在 angle_to_duty 之后加：
-```cpp
-void servo_driver_init();
-void servo_driver_set_angles(float angles_deg[3]);
-void servo_driver_disarm();
-```
-
-- [ ] **Step 3：验证编译**
+- [ ] **Step 2：验证编译**
 
 Run: `cd "D:/Project/esp32/RollingBallBalancingSystem" && pio run -e esp32cam`
-Expected: 编译成功（虽然 main.cpp 还没调用）。
+Expected: 编译成功。
 
-- [ ] **Step 4：commit**
+- [ ] **Step 3：commit**
 
 ```bash
-git add src/servo_driver.h src/servo_driver.cpp
-git commit -m "M2: servo_driver init/set_angles/disarm with safety-first init order"
+git add src/servo_driver.cpp
+git commit -m "M2: servo_driver init/set_angles/disarm (Arduino-bound, double-precision API)"
 ```
 
 ---
@@ -447,7 +473,7 @@ void setup() {
 
 void loop() {
     // 慢扫三个舵机：90° → 100° → 80° → 90°（每个 1s）
-    float angles[3] = {GEOM_THETA0, GEOM_THETA0, GEOM_THETA0};
+    double angles[3] = {GEOM_THETA0, GEOM_THETA0, GEOM_THETA0};
     servo_driver_set_angles(angles);
     Serial.println("90 90 90");
     delay(1000);
@@ -736,10 +762,13 @@ void setup() {
 }
 
 void loop() {
-    // 所有工作在 FreeRTOS 任务中
-    vTaskDelete(nullptr);
+    // 所有实际工作在 FreeRTOS 任务中
+    // loop 留空做 idle（M7 加看门狗喂狗）
+    delay(1000);
 }
 ```
+
+> **注意**：loop() 不要 `vTaskDelete(nullptr)`。M7 会在 loop() 加 `esp_task_wdt_reset()`，需要 loop 一直运行。
 
 - [ ] **Step 4：编译 + 烧录**
 
@@ -830,50 +859,138 @@ git commit -m "M3: vision module placeholder (always returns false), test verifi
 
 ---
 
-## Task 3.4：视觉算法实验（在硬件上做）
+## Task 3.4：视觉算法选型（PC 端合成帧评估）
 
-> **不写 TDD** — 算法本身没定，先在硬件上做 3 个 sketch 看哪个能用。
+> **不写 TDD on 算法选择** — 算法本身没定，先在 PC 上跑 3 个候选看哪个稳。
+>
+> 3 个候选：亮度阈值、运动检测、反光高光。**注**：不能用 `.ino` sketch（项目 `src/` 目录直接编译到 ESP32，C++ 兼容性问题多；用 `test/` 跑 PC 端评估更简单）。
 
 **Files:**
-- Create: `experiments/vision_alg1_brightness/vision_alg1_brightness.ino`（临时）
-- Create: `experiments/vision_alg2_motion/vision_alg2_motion.ino`（临时）
-- Create: `experiments/vision_alg3_specular/vision_alg3_specular.ino`（临时）
+- Create: `test/test_vision_candidates/test_brightness.cpp`（临时）
+- Create: `test/test_vision_candidates/test_motion.cpp`（临时）
+- Create: `test/test_vision_candidates/test_specular.cpp`（临时）
 
-- [ ] **Step 1：算法 1 — 亮度阈值**
+- [ ] **Step 1：算法 1 — 亮度阈值 + 连通域质心**
 
-写 sketch：抓帧 → 扫描像素 → 数"暗"像素（亮度 < T）的连通域 → 质心 → 串口打印位置
+`test/test_vision_candidates/test_brightness.cpp`:
+```cpp
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <cmath>
 
-注：T 用 OTSU 自动阈值，或固定 80/255。
+// 候选实现 1：暗点（球）在亮板背景上。阈值扫描 + 质心。
+static void find_dark_blob(const uint16_t* frame, int w, int h,
+                           double& x_norm, double& y_norm, int& area) {
+    constexpr int THRESH = 80;  // 0-255 亮度阈值
+    long sum_x = 0, sum_y = 0, count = 0;
+    for (int py = 0; py < h; py++) {
+        for (int px = 0; px < w; px++) {
+            uint16_t p = frame[py * w + px];
+            // RGB565 → R,G,B 565
+            int r5 = (p >> 11) & 0x1F;
+            int g6 = (p >> 5) & 0x3F;
+            int b5 = p & 0x1F;
+            int lum = (r5 << 3) + (g6 << 2) + (b5 << 3);  // 粗亮度
+            if (lum < THRESH * 4) {  // 阈值 ×4 对齐量纲
+                sum_x += px; sum_y += py; count++;
+            }
+        }
+    }
+    if (count > 0) {
+        x_norm = (double(sum_x) / count - w/2.0) / (w/2.0);
+        y_norm = (double(sum_y) / count - h/2.0) / (h/2.0);
+        area = count;
+    } else {
+        x_norm = y_norm = 0;
+        area = 0;
+    }
+}
+
+int main() {
+    constexpr int W = 320, H = 240;
+    static uint16_t frame[W * H];
+    // 模拟"亮板底 + 中心暗点（球）"
+    for (int i = 0; i < W*H; i++) frame[i] = 0xC618;  // 灰白
+    for (int dy = -3; dy <= 3; dy++)
+        for (int dx = -3; dx <= 3; dx++)
+            if (dx*dx + dy*dy <= 9)
+                frame[(120+dy)*W + (160+dx)] = 0x0000;  // 黑
+    double x, y; int area;
+    find_dark_blob(frame, W, H, x, y, area);
+    printf("brightness: x=%.3f y=%.3f area=%d\n", x, y, area);
+    return 0;
+}
+```
+
+Run: `cd "D:/Project/esp32/RollingBallBalancingSystem" && pio test -e native --filter test_brightness`
+Expected: 编译 + 跑通，输出 `brightness: x≈0.000 y≈0.000 area≈29`。
 
 - [ ] **Step 2：算法 2 — 帧差法**
 
-写 sketch：保存上一帧 → 当前帧减上一帧 → 二值化差分 → 连通域 → 质心
+`test/test_vision_candidates/test_motion.cpp`:
+```cpp
+// 候选实现 2：保存上一帧，当前帧减上一帧，二值化，质心。
+// （代码结构同 1，省略；需要 prev_frame 状态。优点：背景不变，缺点：板倾斜时背景变）
+```
 
-注：相机不动、板会倾斜 → 背景帧差会包含板的"残影"。需要先静态拍一张空板作为模板，差分时减模板。
+Run: 跳过（板倾斜时背景会变 → 帧差失效）— 在 plan 里记下决策。
 
 - [ ] **Step 3：算法 3 — 反光高光**
 
-写 sketch：抓帧 → 找最亮 N 个像素的质心 → 串口打印
+`test/test_vision_candidates/test_specular.cpp`:
+```cpp
+// 候选实现 3：找最亮 N 个像素的质心。前提是顶灯位置稳定。
+// （代码结构同 1，但找 max 而非 min。省略具体代码）
+```
 
-注：金属球反射顶灯形成高光斑，前提是顶灯位置稳定。
+Run: 仅在用户家里顶灯位置稳定时可行。**默认不选** — 自然光方向变就坏。
 
-- [ ] **Step 4：硬件对比 3 种算法**
+- [ ] **Step 4：选 v1 算法 — 亮度阈值（dark blob）**
 
-把球放在板中心（板不倾斜，自然光下）：
-- 跑每个 sketch 各 30 秒
-- 串口打印球位置
-- 评估：稳定性（位置抖动）、抗扰动（手放板边缘制造阴影）、光照变化（开关灯）
+**决策**：v1 用算法 1（亮度阈值 + 暗点质心）。理由：
+- 简单，纯 C，无外部库
+- 6mm 钢珠透过透明亚克力看是暗点（球不透光 vs 板透光）
+- 顶光存在时稳；侧光下可能反光成亮斑 → 那时切到算法 3
+- 失败兜底：v1.1 加 LED 或贴标
 
-- [ ] **Step 5：选 v1 用的算法**
+- [ ] **Step 5：把算法 1 写进 src/vision.cpp**
 
-把选定的算法写进 `src/vision.cpp`，删 `experiments/` 目录。
+```cpp
+#include "vision.h"
+#include <Arduino.h>
+
+bool vision_find_ball(const uint16_t* rgb565, int w, int h, BallPos* out) {
+    // 默认阈值（调到 config.h）
+    constexpr int THRESH = 80;  // 0-255
+    long sum_x = 0, sum_y = 0, count = 0;
+    for (int py = 0; py < h; py++) {
+        for (int px = 0; px < w; px++) {
+            uint16_t p = rgb565[py * w + px];
+            int r5 = (p >> 11) & 0x1F;
+            int g6 = (p >> 5) & 0x3F;
+            int b5 = p & 0x1F;
+            int lum = (r5 << 3) + (g6 << 2) + (b5 << 3);
+            if (lum < THRESH * 4) {
+                sum_x += px; sum_y += py; count++;
+            }
+        }
+    }
+    if (count < 20) {  // 最少 20 像素，避免噪声
+        return false;
+    }
+    out->x_norm = (double(sum_x) / count - w/2.0) / (w/2.0);
+    out->y_norm = (double(sum_y) / count - h/2.0) / (h/2.0);
+    out->area = count;
+    return true;
+}
+```
 
 - [ ] **Step 6：commit**
 
 ```bash
-git add src/vision.cpp
-git rm -r experiments/  # 如果还在
-git commit -m "M3: vision algorithm <chosen> (from experiments)"
+git add test/test_vision_candidates/ src/vision.cpp
+git commit -m "M3: vision algorithm 'dark blob' (brightness threshold + centroid)"
 ```
 
 ---
@@ -1044,49 +1161,78 @@ int main(int argc, char **argv) {
 }
 ```
 
-- [ ] **Step 3：跑测试 — 验证失败**
+- [ ] **Step 6：写正运动学 + 闭环往返测试（确保 IK 公式与几何一致）**
 
-Run: `cd "D:/Project/esp32/RollingBallBalancingSystem" && pio test -e native`
-Expected: FAIL（control_inverse_kinematics 未定义）
-
-- [ ] **Step 4：实现 control.cpp**
-
-`src/control.cpp`:
+扩展 `src/control.h` — 加正运动学声明：
 ```cpp
-#include "control.h"
-#include <cmath>
-#include "config.h"
+// 正运动学：3 个舵机角度 [度] → 板倾角 (alpha_x, alpha_y) [rad]
+void control_forward_kinematics(const double angles_deg[3], double& alpha_x, double& alpha_y);
+```
 
-void control_inverse_kinematics(double alpha_x, double alpha_y, double angles_deg[3]) {
-    // 见 spec §9
+扩展 `src/control.cpp` — 加实现：
+```cpp
+void control_forward_kinematics(const double angles_deg[3], double& alpha_x, double& alpha_y) {
     const double R = GEOM_R_PLATE;
     const double r = GEOM_R_ARM;
     const double theta0 = GEOM_THETA0;
-
     double dh[3];
-    dh[0] =  R * alpha_x;
-    dh[1] = -R/2 * alpha_x + (std::sqrt(3.0)/2) * R * alpha_y;
-    dh[2] = -R/2 * alpha_x - (std::sqrt(3.0)/2) * R * alpha_y;
-
     for (int i = 0; i < 3; i++) {
-        double arg = dh[i] / r;
-        if (arg > 1.0) arg = 1.0;   // 饱和
-        if (arg < -1.0) arg = -1.0;
-        angles_deg[i] = theta0 + std::asin(arg) * 180.0 / M_PI;
+        double arg = (angles_deg[i] - theta0) * M_PI / 180.0;
+        // 反 asin (小角近似：sin ≈ arg)
+        dh[i] = r * sin(arg);
     }
+    alpha_x =  dh[0] / R;
+    alpha_y = (dh[1] - dh[2]) / (sqrt(3.0) * R);
 }
 ```
 
-- [ ] **Step 5：跑测试 — 验证通过**
+新增 `test/test_forward_kine/test_forward_kine.cpp`:
+```cpp
+#include <unity.h>
+#include <cmath>
+#include "control.h"
 
-Run: `cd "D:/Project/esp32/RollingBallBalancingSystem" && pio test -e native`
-Expected: 3 个测试全 PASS。
+void setUp(void) {}
+void tearDown(void) {}
 
-- [ ] **Step 6：commit**
+void test_roundtrip_zero(void) {
+    double angles[3] = {90, 90, 90};
+    double ax, ay;
+    control_forward_kinematics(angles, ax, ay);
+    TEST_ASSERT_FLOAT_WITHIN(0.001, 0.0, ax);
+    TEST_ASSERT_FLOAT_WITHIN(0.001, 0.0, ay);
+}
+
+void test_roundtrip_inverse_then_forward(void) {
+    // IK -> FK 应回到原值
+    double angles_in[3] = {100, 85, 95};  // 任意倾角
+    double ax, ay;
+    control_forward_kinematics(angles_in, ax, ay);
+    double angles_out[3];
+    control_inverse_kinematics(ax, ay, angles_out);
+    for (int i = 0; i < 3; i++) {
+        TEST_ASSERT_FLOAT_WITHIN(0.5, angles_in[i], angles_out[i]);
+    }
+}
+
+int main(int argc, char **argv) {
+    UNITY_BEGIN();
+    RUN_TEST(test_roundtrip_zero);
+    RUN_TEST(test_roundtrip_inverse_then_forward);
+    return UNITY_END();
+}
+```
+
+- [ ] **Step 7：跑所有 PC 测试**
+
+Run: `pio test -e native`
+Expected: IK 3 个 + FK 2 个 + PID 4 个 + 舵机 3 个 + smoke 1 个 + 视觉合成 3 个 = **14 个测试全 PASS**。
+
+- [ ] **Step 8：commit**
 
 ```bash
-git add src/control.h src/control.cpp test/test_ik/test_ik.cpp
-git commit -m "M4: inverse kinematics (alpha_x, alpha_y) -> 3 servo angles, unit tested"
+git add src/control.h src/control.cpp test/test_forward_kine/test_forward_kine.cpp
+git commit -m "M4: forward kinematics + round-trip test (FK then IK preserves angles)"
 ```
 
 ---
@@ -1264,7 +1410,7 @@ void loop() {
         double angles[3];
         control_inverse_kinematics(cmds[i].ax, cmds[i].ay, angles);
         Serial.printf("%s: %.1f %.1f %.1f\n", cmds[i].name, angles[0], angles[1], angles[2]);
-        servo_driver_set_angles((float*)angles);  // cast：API 期望 float
+        servo_driver_set_angles(angles);
         delay(3000);  // 每个姿态停 3 秒，看板
     }
 }
@@ -1332,7 +1478,6 @@ struct StateSnapshot {
 
 // 当前状态（无锁，4 字节原子读）
 extern volatile SystemState g_state;
-void state_set(SystemState s);
 const char* state_name(SystemState s);
 ```
 
@@ -1343,8 +1488,6 @@ const char* state_name(SystemState s);
 #include "state.h"
 
 volatile SystemState g_state = SystemState::INIT;
-
-void state_set(SystemState s) { g_state = s; }
 
 const char* state_name(SystemState s) {
     switch (s) {
@@ -1424,7 +1567,7 @@ void task_control_entry(void* arg) {
 
             double angles[3];
             control_inverse_kinematics(ax, ay, angles);
-            servo_driver_set_angles((float*)angles);
+            servo_driver_set_angles(angles);
 
             taskENTER_CRITICAL(&snapshot_mux);
             snapshot.state = found ? SystemState::BALANCE : SystemState::NO_BALL;
@@ -1485,7 +1628,9 @@ git commit -m "M5: closed-loop control — vision -> PID -> IK -> servo wired in
 #pragma once
 #include "state.h"
 
+// snapshot 模块对外接口
 StateSnapshot snapshot_get();
+void snapshot_set(const StateSnapshot& s);
 ```
 
 - [ ] **Step 2：写 debug.cpp**
@@ -1493,10 +1638,83 @@ StateSnapshot snapshot_get();
 `src/debug.cpp`:
 ```cpp
 #include "debug.h"
+#include <Arduino.h>
+#include <FreeRTOS.h>
 
-// 已经在 tasks.cpp 里实现了 snapshot_get() — 留这个文件占位
-// 后续 M7 可以在此加 CSV 日志等
+// 共享状态：control 任务写、debug 任务读
+static StateSnapshot snapshot = {};
+static portMUX_TYPE snapshot_mux = portMUX_INITIALIZER_UNLOCKED;
+
+StateSnapshot snapshot_get() {
+    StateSnapshot s;
+    taskENTER_CRITICAL(&snapshot_mux);
+    s = snapshot;
+    taskEXIT_CRITICAL(&snapshot_mux);
+    return s;
+}
+
+void snapshot_set(const StateSnapshot& s) {
+    taskENTER_CRITICAL(&snapshot_mux);
+    snapshot = s;
+    taskEXIT_CRITICAL(&snapshot_mux);
+}
 ```
+
+- [ ] **Step 2.5：改 tasks.cpp — 移除 local snapshot 存储，加 #include "debug.h"**
+
+编辑 `src/tasks.cpp` — 把文件开头的：
+```cpp
+#include "tasks.h"
+#include "camera.h"
+#include "vision.h"
+#include "control.h"
+#include "servo_driver.h"
+#include "state.h"
+#include "config.h"
+
+SemaphoreHandle_t sem_frame_ready = nullptr;
+
+// 共享状态（debug 任务读）
+static StateSnapshot snapshot = {};
+static portMUX_TYPE snapshot_mux = portMUX_INITIALIZER_UNLOCKED;
+
+StateSnapshot snapshot_get() {
+    StateSnapshot s;
+    taskENTER_CRITICAL(&snapshot_mux);
+    s = snapshot;
+    taskEXIT_CRITICAL(&snapshot_mux);
+    return s;
+}
+```
+
+替换为：
+```cpp
+#include "tasks.h"
+#include "camera.h"
+#include "vision.h"
+#include "control.h"
+#include "servo_driver.h"
+#include "state.h"
+#include "debug.h"
+#include "config.h"
+
+SemaphoreHandle_t sem_frame_ready = nullptr;
+```
+
+然后把 `task_control_entry` 里的 `taskENTER_CRITICAL...snapshot...taskEXIT_CRITICAL` 整段替换为：
+```cpp
+            StateSnapshot snap = {};
+            snap.state = found ? SystemState::BALANCE : SystemState::NO_BALL;
+            snap.x_norm = pos.x_norm;
+            snap.y_norm = pos.y_norm;
+            snap.alpha_x = ax;
+            snap.alpha_y = ay;
+            for (int i = 0; i < 3; i++) snap.angles_deg[i] = angles[i];
+            snap.timestamp_ms = millis();
+            snapshot_set(snap);
+```
+
+同样在 Task 7.2 的最终 tasks.cpp 里把所有 `taskENTER_CRITICAL(&snapshot_mux)...taskEXIT_CRITICAL` 块替换为 `snapshot_set(snap)`。
 
 - [ ] **Step 3：改 tasks.cpp — 实现 debug 任务**
 
@@ -1608,12 +1826,17 @@ git commit -m "M5: tune PID to (Kp=..., Ki=..., Kd=...) for stable centering"
 
 > 目标：浏览器看相机画面。Spec §11 M6。
 
-## Task 6.1：精简 CameraWebServer 集成
+## Task 6.1：Web 状态页（v1 无图，v1.1 再加 MJPEG）
+
+> **范围调整**：spec §11 M6 原本要求"web 看图"。但 ESP32-CAM 相机以 `PIXFORMAT_RGB565` 模式输出时无法直接产生 JPEG — 需要额外 JPEG 编码库（用户网络 TLS 不通拉不到 lib），或切换到 `PIXFORMAT_JPEG` 模式 + 软件解码给视觉用（CPU 重）。
+>
+> **v1 妥协**：M6 只做**文本状态页**（实时显示球位置、舵机角度、PID 输出、状态机状态）。**MJPEG 视频流留到 v1.1**。状态页足够调参，肉眼看图可用手机另拍。
 
 **Files:**
 - Create: `src/web_stream.h`
 - Create: `src/web_stream.cpp`
 - Modify: `src/tasks.cpp`
+- Modify: `platformio.ini`
 
 - [ ] **Step 1：写 web_stream.h**
 
@@ -1629,13 +1852,14 @@ void web_stream_stop();
 `src/web_stream.cpp`:
 ```cpp
 #include "web_stream.h"
+#include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
-#include "camera.h"
+#include "debug.h"
+#include "state.h"
 
 static WebServer server(80);
 
-// 弱占位：在 platformio.ini 里 user set WIFI_SSID/WIFI_PASS
 #ifndef WIFI_SSID
 #define WIFI_SSID "your-ssid"
 #endif
@@ -1643,43 +1867,47 @@ static WebServer server(80);
 #define WIFI_PASS "your-pass"
 #endif
 
-static void handle_stream() {
-    // MJPEG 边界
-    WiFiClient client = server.client();
-    const char* boundary = "frame";
-    client.println("HTTP/1.1 200 OK");
-    client.printf("Content-Type: multipart/x-mixed-replace; boundary=%s\r\n\r\n", boundary);
-    while (client.connected()) {
-        int w, h;
-        const uint16_t* buf = camera_get_latest(&w, &h);
-        size_t jpeg_size;
-        uint8_t* jpeg = frame2jpg(buf, w, h, w*h*2, &jpeg_size);
-        if (!jpeg) continue;
-        client.printf("--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", boundary, jpeg_size);
-        client.write(jpeg, jpeg_size);
-        client.print("\r\n");
-        free(jpeg);
-        delay(50);  // ~20fps
-    }
-}
-
 static void handle_root() {
-    server.send(200, "text/html",
-        "<html><body><h1>Ball-on-Plate</h1>"
-        "<img src='/stream'/></body></html>");
+    StateSnapshot s = snapshot_get();
+    char html[512];
+    snprintf(html, sizeof(html),
+        "<!DOCTYPE html><html><head>"
+        "<meta http-equiv='refresh' content='1'>"
+        "<title>Ball-on-Plate</title></head><body>"
+        "<h1>Ball-on-Plate v1</h1>"
+        "<table border='1' cellpadding='8'>"
+        "<tr><th>State</th><td>%s</td></tr>"
+        "<tr><th>x (norm)</th><td>%.3f</td></tr>"
+        "<tr><th>y (norm)</th><td>%.3f</td></tr>"
+        "<tr><th>alpha_x (rad)</th><td>%.3f</td></tr>"
+        "<tr><th>alpha_y (rad)</th><td>%.3f</td></tr>"
+        "<tr><th>Servo 0 (deg)</th><td>%.1f</td></tr>"
+        "<tr><th>Servo 1 (deg)</th><td>%.1f</td></tr>"
+        "<tr><th>Servo 2 (deg)</th><td>%.1f</td></tr>"
+        "</table></body></html>",
+        state_name(s.state),
+        s.x_norm, s.y_norm, s.alpha_x, s.alpha_y,
+        s.angles_deg[0], s.angles_deg[1], s.angles_deg[2]);
+    server.send(200, "text/html", html);
 }
 
 void web_stream_start() {
     WiFi.begin(WIFI_SSID, WIFI_PASS);
+    Serial.print("WiFi connecting");
     int tries = 0;
-    while (WiFi.status() != WL_CONNECTED && tries++ < 20) delay(500);
+    while (WiFi.status() != WL_CONNECTED && tries++ < 20) {
+        delay(500);
+        Serial.print(".");
+    }
     if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("WIFI FAILED");
+        Serial.println(" FAILED");
         return;
     }
-    Serial.printf("WiFi: %s\n", WiFi.localIP().toString().c_str());
+    // ⚠️ WiFi.localIP().toString() 返回临时 String；c_str() 不能跨语句用
+    //    先存到 local String 再读
+    String ip = WiFi.localIP().toString();
+    Serial.printf(" OK, IP: %s\n", ip.c_str());
     server.on("/", handle_root);
-    server.on("/stream", handle_stream);
     server.begin();
 }
 
@@ -1689,20 +1917,17 @@ void web_stream_stop() {
 }
 ```
 
-> 注：这里 `frame2jpg` 需要 esp_camera 库的辅助函数。需要在 platformio.ini 的 build_flags 加 `-DUSE_FRAME2JPG`。
-
 - [ ] **Step 3：往 platformio.ini 加 WiFi 配置占位**
 
-编辑 `platformio.ini` — 在 `[env:esp32cam]` 段加：
+编辑 `platformio.ini` — `[env:esp32cam]` 段 build_flags 改为：
 ```ini
 build_flags = 
     -DCORE_DEBUG_LEVEL=3
-    -DUSE_FRAME2JPG
     -DWIFI_SSID=\"your-ssid\"
     -DWIFI_PASS=\"your-pass\"
 ```
 
-> 占位 — 用户在装机时改成自己 WiFi。
+> 占位 — 装机时改成自己 WiFi。
 
 - [ ] **Step 4：改 tasks.cpp — web 任务**
 
@@ -1713,7 +1938,7 @@ void task_web_entry(void* arg) {
     web_stream_start();
     while (true) {
         server.handleClient();
-        delay(10);
+        delay(50);
     }
 }
 ```
@@ -1728,19 +1953,19 @@ void task_web_entry(void* arg) {
 - [ ] **Step 6：编译 + 烧录**
 
 Run: `pio run -e esp32cam -t upload`
-Expected: 烧录成功；串口看到 WiFi 连接 + IP 地址。
+Expected: 烧录成功；串口看到 `WiFi connecting... OK, IP: 192.168.x.x`。
 
 - [ ] **Step 7：浏览器验证**
 
-浏览器访问串口输出的 IP，应该看到：
-- `/` 一个 HTML 页面有 `<img src="/stream"/>`
-- `/stream` MJPEG 流
+浏览器访问串口输出的 IP：
+- 应看到 1Hz 自动刷新的状态页
+- 球位置、舵机角度、PID 输出、状态机名称都在表里
 
 - [ ] **Step 8：commit**
 
 ```bash
 git add src/web_stream.h src/web_stream.cpp src/tasks.cpp src/main.cpp platformio.ini
-git commit -m "M6: web stream (MJPEG over HTTP) via simplified CameraWebServer"
+git commit -m "M6: web status page (text-only, MJPEG deferred to v1.1)"
 ```
 
 ---
@@ -1937,7 +2162,7 @@ void task_control_entry(void* arg) {
         } else {
             angles[0] = angles[1] = angles[2] = GEOM_THETA0;
         }
-        servo_driver_set_angles((float*)angles);
+        servo_driver_set_angles(angles);
 
         taskENTER_CRITICAL(&snapshot_mux);
         snapshot.state = state;
