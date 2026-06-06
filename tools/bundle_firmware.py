@@ -12,6 +12,7 @@ firmware_bundled.bin, 供 Web OTA 单文件升级使用。
 import argparse
 import os
 import struct
+import subprocess
 import sys
 import zlib
 
@@ -108,9 +109,66 @@ def main_cli() -> int:
         return 1
 
 
-if __name__ == "__main__":
-    # 优先检测 PIO 导入模式
-    try:
-        Import("env")  # noqa: F821 — PlatformIO 注入
-    except NameError:
-        sys.exit(main_cli())
+def run_pio_buildfs(project_dir: str, env_name: str = "esp32cam") -> str:
+    """在 PIO 工程目录主动调用 `pio run -e <env> -t buildfs`。
+    返回 littlefs.bin 路径。"""
+    # 产物路径 (与 PlatformIO 默认一致)
+    candidate = os.path.join(project_dir, ".pio", "build", env_name, "littlefs.bin")
+    # 若已存在 (用户在 main run 之前手动跑过 buildfs), 直接返回
+    if os.path.isfile(candidate):
+        return candidate
+    # 否则主动构建
+    print(f"[bundle] running: pio run -e {env_name} -t buildfs")
+    result = subprocess.run(
+        ["pio", "run", "-e", env_name, "-t", "buildfs"],
+        cwd=project_dir,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(result.stdout, file=sys.stderr)
+        print(result.stderr, file=sys.stderr)
+        raise RuntimeError(
+            f"pio buildfs 失败 (exit {result.returncode})"
+        )
+    if not os.path.isfile(candidate):
+        raise RuntimeError(f"buildfs 完成但 littlefs.bin 仍不存在: {candidate}")
+    return candidate
+
+
+def run_pio_hook(target, source, env) -> None:
+    """PlatformIO post hook 入口。被 platformio.ini 的 extra_scripts 调用。
+    SCons AddPostAction 回调签名固定为 (target, source, env)。"""
+    project_dir = env["PROJECT_DIR"]
+    env_name = env["PIOENV"]
+
+    firmware_path = os.path.join(project_dir, ".pio", "build", env_name, "firmware.bin")
+    output_path = os.path.join(project_dir, ".pio", "build", env_name, "firmware_bundled.bin")
+
+    if not os.path.isfile(firmware_path):
+        raise RuntimeError(f"firmware.bin 未生成: {firmware_path}")
+
+    littlefs_path = run_pio_buildfs(project_dir, env_name)
+
+    size = make_bundle(firmware_path, littlefs_path, output_path)
+    # 避免 PIO 终端用 GBK 编码时, emoji 触发 UnicodeEncodeError;
+    # 此处用 ASCII-safe 标记, PIO 终端仍能正常显示。
+    print(f"[bundle] OK: {output_path} ({size} bytes)")
+
+
+# PIO SCons hook 注册: 顶层导入即执行
+# extra_scripts = post:tools/xxx.py 会让 SCons 在构建后 import 本模块,
+# 此时 Import("env") 一定可用。我们用 env.AddPostAction 注册 buildprog 之后的回调。
+# 顶层 Import 在 CLI 模式下不可用, 用 try/except 守卫确保 CLI 模式可独立运行。
+try:
+    Import("env")  # noqa: F821 — PlatformIO 注入
+    env.AddPostAction("buildprog", run_pio_hook)
+except NameError:
+    # CLI 模式: Import 未定义, 跳过 PIO hook 注册; 由下方 if __name__ 分支接管
+    pass
+
+
+# CLI 入口：仅在直接执行 `python tools/bundle_firmware.py` 时触发。
+# PIO 导入此模块时已通过 env.AddPostAction 注册了 hook, 不会执行此分支。
+if __name__ == "__main__" and "env" not in dir():
+    sys.exit(main_cli())
