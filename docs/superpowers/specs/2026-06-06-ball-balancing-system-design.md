@@ -58,6 +58,24 @@
 - **控制→调试**：共享 `StateSnapshot` 结构体 + mutex
 - **控制→舵机**：直接函数调用（同一任务上下文）
 
+### 相机帧缓冲
+- PSRAM 中维护 **2 帧环形缓冲**（每帧 320×240×2 = 153KB，共 306KB）
+- `task_camera` 写入最新帧，环形推进
+- `task_control` 读最新完整帧
+- `task_web` 读同一最新帧（MJPEG 输出）
+- 避免控制循环与 web 流相互阻塞
+
+### Boot 顺序（**关键安全步骤**）
+1. **机械装配阶段**：将所有舵机的机械臂固定到 θ0 = 90°（即舵机 PWM = 1500μs 的中位角）
+2. **上电后 `setup()` 顺序**：
+   - `Serial.begin()` 调试串口
+   - `servo_driver::init()`：先 `ledcWrite(1500μs)` 三个通道，**再** `ledcAttachPin`（避免 GPIO 浮空时舵机乱跑）
+   - `delay(500)` 等待舵机归位
+   - `camera::init()`
+   - `vision::init()`（HSV 阈值从 `config.h` 读入）
+   - 创建 4 个 FreeRTOS 任务
+3. **若 boot 失败**：连续打印错误码 + LED 闪烁，不进入控制循环
+
 ### 为什么 4 任务而不是单 loop
 - 相机抓帧 ~30ms 阻塞，单 loop 会拖慢 PID 节奏
 - 拆任务后 PID 周期稳定为 33ms
@@ -82,8 +100,8 @@ src/
 
 | 模块 | 对外 API | 不暴露 |
 |---|---|---|
-| `camera` | `init()` / `capture(fb_t*)` / `release(fb*)` | I2C 寄存器 |
-| `vision` | `find_ball(fb*, BallPos*)` → bool | HSV 转换循环、阈值调参 |
+| `camera` | `init()` / `capture(slot_idx*)` / `get_latest_buf(uint16_t**, int* w, int* h)` / `release(slot_idx)` | I2C 寄存器、双缓冲内部索引 |
+| `vision` | `find_ball(const uint16_t* rgb565, int w, int h, BallPos* out)` → bool | HSV 转换循环、阈值调参 |
 | `control` | `pid_x`, `pid_y` 实例; `inverse_kinematics(αx, αy, angles[3])` | 微分/积分项、矩阵运算 |
 | `servo_driver` | `set_angles(angles[3])` / `disarm()` | LEDC channel 配置 |
 | `web_stream` | `start()` / `stop()` | HTTP 协议、MJPEG 分块 |
@@ -101,7 +119,7 @@ src/
 
 ```
 [30 Hz tick]  camera.capture()              ~5ms
-                  ↓ RGB565 320×240 PSRAM buffer
+                  ↓ RGB565 320×240 PSRAM buffer（双缓冲 slot A/B）
               vision.find_ball()            ~8ms
                   ↓ BallPos {x, y, found, area}
               pid_x.update()                ~10μs
@@ -111,18 +129,26 @@ src/
                   ↓ angles[3] in degrees
               servo_driver.set_angles()     ~20μs
                                             ──────
-                                  总计 ~13ms（20ms 余量）
+                                  总计 ~13ms（33ms 周期 - 13ms 工作 = 20ms 余量）
 ```
+
+> **30 Hz 是 v1 起点，不是上限**。6mm 钢珠在倾斜板上加速度约 170mm/s²，30Hz 接近实用控制下限。**v1.1 目标 50 Hz**（跳帧处理视觉），需要同步提升相机曝光或换 ESP32-S3。
 
 ### 坐标归一化
 - 物理板 100mm 直径，相机视野覆盖 ~150×150mm
 - vision 输出 `x_norm, y_norm ∈ [-1, 1]`，0 = 板中心
 - PID 对 `x_norm` 工作，不直接处理像素
 
-### 找不到球的处理
-- 单帧 `find_ball` 返回 false → 控制任务**继续循环**但 PID 输入用上一次的（带衰减）
-- 连续 10 帧找不到 → `STATE_NO_BALL`：PID 清积分、舵机归中
-- 重新找到 → 恢复 `STATE_BALANCE`
+### 找不到球的处理（具体规则）
+- 单帧 `find_ball` 返回 false → PID 输入用上一次的位置乘以衰减系数
+  - **衰减规则**：`pos_use = pos_last × 0.85`，最多 5 帧
+  - 5 帧内恢复 → 直接用新值
+  - 5 帧后仍无 → `STATE_NO_BALL`
+- 连续 **25 帧**（约 833ms）找不到球 → `STATE_NO_BALL`
+  - 原因：30Hz 下相机偶发掉帧（WiFi 中断、PSDMA 抖动）会丢 1-2 帧；阈值 10 帧会频繁误触发
+  - 25 帧 ≈ 一只手能完成"放球"操作的时间
+- `STATE_NO_BALL` 行为：PID 清积分、舵机归中、视觉继续
+- 重新找到 → 立即回 `STATE_BALANCE`（不需要延迟）
 
 ### 状态机
 ```
@@ -134,14 +160,18 @@ src/
   ┌───►│  CALIBRATE │  检测到球 → 转 BALANCE
   │    └─────┬──────┘
   │          ↓
-  │    ┌────────────┐
-  │    │  BALANCE   │  正常控制循环
+  │    ┌────────────┐  ← 球回来 (任意状态)
+  │    │  BALANCE   │ ────────────────────────┐
+  │    └─────┬──────┘                         │
+  │          ↓ (球出界 15 帧)                  │
+  │    ┌────────────┐  ←──── 球回 5 帧 ───────┘
+  │    │  FAULT     │  舵机归中
   │    └─────┬──────┘
-  │          ↓ (球出界)
+  │          ↓ (25 帧无球)
   │    ┌────────────┐
-  │    │  FAULT     │  舵机归中，视觉继续跑
+  │    │  NO_BALL   │  舵机归中，PID 清积分
   │    └─────┬──────┘
-  │          ↓ (球回来)
+  │          ↓ (重新找到球)
   └──────────┘
 ```
 
@@ -157,7 +187,7 @@ src/
 | 抓帧超时 | `capture() > 100ms` | 释放 fb、跳过本周期 |
 | 球出界 | `sqrt(x²+y²) > 1.3` 持续 15 帧 | `STATE_FAULT`、舵机归中 |
 | PID 输出饱和 | `\|u\| > 0.8 × u_max` 持续 30 帧 | 串口告警"参数过大" |
-| 看门狗 | `esp_task_wdt` 30s 无响应 | 重启 |
+| 看门狗 | `esp_task_wdt` 10s 无响应 | 重启 |
 
 ### `STATE_FAULT` 行为
 - 所有舵机归中（1500μs）
@@ -203,7 +233,14 @@ src/
 - 板：100mm 直径亚克力圆板，厚度 ~3mm
 - 球：6mm 钢珠
 - 三舵机 120° 等分布置，**通过连杆**驱动板
-- 待定：板厚度、连杆长度、舵机臂长度、舵机到板中心距离、相机高度
+- 待定：板厚度、连杆长度、舵机臂长度、舵机到板中心距离
+
+### 相机安装与视野
+- 相机距离板面 **~150mm**（俯视，正对板中心）
+- AI-Thinker OV2640 FOV 约 67°对角
+- 在 150mm 高度下，~150×150mm 视野范围，6mm 球约占 **6-8 像素直径**
+- **像素数偏少是已知风险**：HSV 阈值要在 6-8 像素上做质心，对噪声敏感
+- 备选：拉低相机高度到 100mm → 球占 ~10 像素；或换变焦镜头（成本↑）
 
 ### 电气
 - 单一 5V/3A 适配器 → 板子 5V 排针（VIN）
@@ -232,46 +269,82 @@ Kd_x = Kd_y = 1.5
 微分低通 α = 0.2
 ```
 
+### 调参起点预期
+- **稳态**：1cm 球偏移（x_norm ≈ 0.2）→ PID 输出 ≈ 1.6 rad → 超过饱和 ±0.15 rad → 实际指令到舵机 ≈ 0.15 rad ≈ 8.6°
+- **结论**：Kp=8 在 ±0.2 偏移内接近饱和，**Kp 偏大**。但作为"先看动态响应"的起点可以。
+- **第一次上电调参顺序**：
+  1. 把 Kp、Ki 都设为 0，Kd 不变（纯阻尼）
+  2. 慢慢加 Kp 到球开始轻微振荡
+  3. 加 Kd 抑制振荡
+  4. 加 Ki 消除稳态误差
+- 调参期间用串口绘图仪观察位置曲线和 PWM 输出
+
 ---
 
 ## 9. 附录 A：连杆机构逆运动学
 
-**机构**：舵机旋转 → 推杆（连杆）平动 → 板在支撑点上下移动 → 板倾角变化。
-
-**几何参数**（待装配时定）：
-- L：连杆长度
-- r：舵机臂长
-- d：舵机轴到板支撑点的水平距离
-- h0：板水平时舵机臂与连杆的角度
-
-**单舵机到支撑点高度映射**（线性近似）：
-
+### 坐标系统（俯视板面）
 ```
-Δh_i = (r · sin(θ_i - θ0)) · (L / sqrt(L² - (r·sin(θ_i-θ0))²))
+        +Y (前方)
+         │
+         │  ● Servo 0    (0, +R)
+         │ ╱ ╲
+   ─────●───────●───── +X (右方)
+       ╱        ╲
+   Servo 1    Servo 2
+  (-√3/2·R,   (+√3/2·R,
+   -R/2)        -R/2)
 ```
+- +X = 右；+Y = 前；+Z = 上（板法线）
+- 倾角 (αx, αy)：
+  - αx = 绕 X 轴旋转（正方向：+Y 一侧向上抬）
+  - αy = 绕 Y 轴旋转（正方向：+X 一侧向下）
 
-**线性近似**（小角度 r·sin(θ-θ0) << L）：
+### 几何参数（默认值，装配时实测校准）
+| 符号 | 含义 | 默认值 | 备注 |
+|---|---|---|---|
+| R | 舵机支撑点到板中心距离 | 50mm | = 板半径 |
+| r | 舵机臂长 | 10mm | 标准 MG90S 舵盘半径 |
+| L | 连杆长度 | 30mm | 装配时定 |
+| θ0 | 舵机中位角 | 90° | = 1500μs PWM |
+
+### 正运动学（舵机角度 → 板倾角）
+支撑点 i 的高度变化（小角近似）：
 
 ```
 Δh_i ≈ r · sin(θ_i - θ0)
 ```
 
-**3 舵机→板倾角**（(αx, αy) in rad）：
-
+板倾角：
 ```
-αx ≈ (Δh_0 - Δh_1) / (2 · R_plate)         // R_plate = 50mm
-αy ≈ (2·Δh_2 - Δh_0 - Δh_1) / (sqrt(3)·R_plate)
-```
-
-**反解**（已知 αx, αy，求 3 个舵机角度）：
-
-```
-θ_0 = θ0 + asin(αx · R_plate · 0.5 / r + αy · R_plate · 0.5 / (sqrt(3)·r))
-θ_1 = θ0 + asin(-αx · R_plate · 0.5 / r + αy · R_plate · 0.5 / (sqrt(3)·r))
-θ_2 = θ0 + asin(-αy · R_plate / (sqrt(3)·r))
+αx =  Δh_0 / R                                     = r·sin(θ_0-θ0) / R
+αy = (Δh_1 - Δh_2) / (√3·R)
 ```
 
-> v1 用线性近似 + 标定补偿。完整公式留 v2。
+### 逆运动学（板倾角 → 舵机角度）
+```
+Δh_0 =  R·αx
+Δh_1 = -R/2·αx  +  (√3/2)·R·αy
+Δh_2 = -R/2·αx  -  (√3/2)·R·αy
+
+θ_0 = θ0 + asin( Δh_0 / r )
+θ_1 = θ0 + asin( Δh_1 / r )
+θ_2 = θ0 + asin( Δh_2 / r )
+```
+
+**单位约定**：
+- αx, αy 用弧度
+- θ_0, θ_1, θ_2 用度
+- PWM 输出时再 `θ_pwm = 1500 + (θ_i - 90°) · (2000/180)` μs
+
+### 验证
+- 当 (αx, αy) = (0, 0)：三个舵机都到 θ0 = 90°，板水平 ✓
+- 当 αx = 0.1, αy = 0：servo 0 在 90° + asin(5/10) ≈ 90° + 30° = 120°（板 +Y 侧向上抬），servo 1、2 对称下压 ✓
+
+### 装配标定
+- 默认参数仅供 PC 单元测试，**实际装配必须测量 r、L、θ0 真实值**
+- 标定流程：物理水平仪放板上 → 微调三个舵机 PWM 直到板水平 → 记录 θ0 真实值
+- 在 config.h 注释中标明"实际值由装配决定"
 
 ---
 
@@ -293,15 +366,37 @@ for (int dy = -6; dy <= 6; dy++) {
     }
 }
 
-// 调 find_ball
+// 调 find_ball（API 与 §4 一致）
 BallPos pos;
-bool found = vision::find_ball(frame, &pos);
+bool found = vision::find_ball(frame, 320, 240, &pos);
 assert(found);
-assert(abs(pos.x_norm) < 0.05);
-assert(abs(pos.y_norm) < 0.05);
+assert(std::abs(pos.x_norm) < 0.05);
+assert(std::abs(pos.y_norm) < 0.05);
 ```
 
-> 跑 PC 测试时需要把 `vision::find_ball` 编译为 host 平台。PlatformIO 支持 `test/` 目录跨平台编译。
+**IK 单元测试**（PC 端）：
+```cpp
+// 已知 (αx, αy) = (0.1, 0) → 验证解算出的三个角度代入正运动学能否还原
+double angles[3];
+control::inverse_kinematics(0.1, 0.0, angles);
+
+// 装配默认值 R=50, r=10, θ0=90
+double dh[3] = {
+    50*0.1,                              // = 5mm
+    -50/2*0.1 + std::sqrt(3)/2*50*0,     // = -2.5mm
+    -50/2*0.1 - std::sqrt(3)/2*50*0      // = -2.5mm
+};
+double expected[3] = {
+    90 + std::asin(dh[0]/10) * 180/M_PI,  // ≈ 120°
+    90 + std::asin(dh[1]/10) * 180/M_PI,  // ≈ 75.5°
+    90 + std::asin(dh[2]/10) * 180/M_PI   // ≈ 75.5°
+};
+for (int i = 0; i < 3; i++) {
+    assert(std::abs(angles[i] - expected[i]) < 0.1);
+}
+```
+
+> 跑 PC 测试时需要把 `vision::find_ball` 和 `control::inverse_kinematics` 编译为 host 平台。PlatformIO 支持 `test/` 目录跨平台编译。
 
 ---
 
