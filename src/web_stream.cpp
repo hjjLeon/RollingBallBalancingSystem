@@ -61,6 +61,10 @@ static void handle_style() {
     serve_static_file("/style.css");
 }
 
+static void handle_upload_js() {
+    serve_static_file("/upload.js");
+}
+
 // --- MJPEG 流（保持现有实现） ---
 static size_t jpg_write_cb(void* arg, size_t index, const void* data, size_t len) {
     (void)index;
@@ -115,6 +119,7 @@ void web_stream_start() {
     server.on("/panel_ota", handle_panel_ota);
     server.on("/panel_sysinfo", handle_panel_sysinfo);
     server.on("/style.css", handle_style);
+    server.on("/upload.js", handle_upload_js);
     server.on("/stream", handle_stream);
 
     // API 路由
