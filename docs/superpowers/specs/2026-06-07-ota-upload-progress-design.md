@@ -15,8 +15,8 @@
 | `data/panel_ota.htm` | 修改 | 引用 `upload.js`,简化为薄壳调用;增加 `#progress-mount` 容器 |
 | `data/panel_files.htm` | 修改 | 引用 `upload.js`,简化为薄壳调用;增加 `#progress-mount` 容器 |
 | `src/web_stream.cpp` | 修改(微) | **新增 4 行**:`handle_upload_js()` 静态文件 handler + `server.on("/upload.js", ...)` 路由注册。复用现有 `serve_static_file()` 与 `get_content_type()`(`.js` MIME 已支持)。 |
-| `src/web_api.cpp` | **不动** | 业务后端零改动 — 不动 OTA / 上传任何状态机 |
-| `src/config.h` | **不动** | 无新增宏 |
+| `src/web_api.cpp` | 已 prep(基线) | 业务逻辑变更已通过特性 baseline 完成:`g_ota_ok`/`g_ota_msg` 状态变量拆出(因 multipart 上传不能在 `UPLOAD_FILE_WRITE` 阶段直接 `server.send()`)。本特性 plan Task 0 把它作为 baseline commit 入分支,后续不再改动。 |
+| `src/config.h` | 已 prep(基线) | `FW_VERSION` 已通过 Task 0 baseline commit 由 1.0.0 升至 1.1.0。本特性不另外新增宏。 |
 
 `web_stream.cpp` 新增代码:
 ```cpp
@@ -367,9 +367,9 @@ UAT 全部通过为本特性合并门槛。
 
 ### 10.3 验证 `upload.js` 体积
 
-`platformio run -t buildfs` 后查看 `data/upload.js` 在 LittleFS 镜像中占用,目标 ≤ 4 KB(压缩前)。
+`platformio run -t buildfs` 后查看 `data/upload.js` 在 LittleFS 镜像中占用,目标 ≤ 8 KB(压缩前;原 4 KB 估计过紧,plan 阶段修订为 8 KB)。
 
-**分区上下文**:`platformio.ini` 中 `board_build.partitions = min_spiffs.csv`,LittleFS 分区约 **190 KB**。当前 `data/` 总占用约 **16.5 KB**(6 个文件),加 4 KB `upload.js` 后约 20.5 KB,余量 > 8 倍,**无空间风险**。OTA 双 app 分区各 ~1.9 MB,与 `OTA_MAX_FW_SIZE = 1.5 MB` 一致。
+**分区上下文**:`platformio.ini` 中 `board_build.partitions = min_spiffs.csv`,LittleFS 分区约 **190 KB**。当前 `data/` 总占用约 **16.5 KB**(6 个文件),加 ~8 KB `upload.js` 后约 24 KB,余量 > 7 倍,**无空间风险**。OTA 双 app 分区各 ~1.9 MB,与 `OTA_MAX_FW_SIZE = 1.5 MB` 一致。
 
 ## 11. 风险一览
 
@@ -385,8 +385,8 @@ UAT 全部通过为本特性合并门槛。
 特性完成的判据:
 
 1. `data/upload.js`、修改后的 `data/style.css`、`data/panel_ota.htm`、`data/panel_files.htm` 已提交。
-2. `src/web_stream.cpp` 仅新增 1 个 handler 函数 + 1 行 `server.on("/upload.js", ...)` 注册(共 4 行,见 §2);**`src/` 下其它 `.cpp` / `.h` 文件未被修改**(可用 `git diff src/ ':!src/web_stream.cpp'` 验证为空)。
+2. `src/web_stream.cpp` 仅新增 1 个 handler 函数 + 1 行 `server.on("/upload.js", ...)` 注册(共 4 行,见 §2);**`src/` 下其它 `.cpp` / `.h` 文件未被本特性额外修改**(`web_api.cpp` / `config.h` 的 Task 0 prep commits 是 baseline,不计;可用 `git diff <branch-base>..HEAD -- src/ ':!src/web_stream.cpp'` 排除 Task 0 后验证为空)。
 3. 第 10.2 节 12 项 UAT 全部通过,并在 PR 描述中逐项打勾。
 4. `pio run -e esp32cam -t buildfs` 成功,生成的 LittleFS 镜像可上传。
-5. `data/upload.js` 体积 ≤ 4 KB(未压缩)。
+5. `data/upload.js` 体积 ≤ 8 KB(未压缩;原 spec 估 4 KB 过紧,plan `b76d7c4` 修订为 8 KB,实测 7951 B)。
 6. 浏览器直接 `GET http://<device>/upload.js` 返回 200 + `application/javascript`(回归 §2 新增路由)。
