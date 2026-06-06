@@ -11,13 +11,12 @@ void loop() {}
 #include "tasks.h"
 #include "config.h"
 #include <esp_task_wdt.h>
-#include <ArduinoOTA.h>
 #include "fs_manager.h"
 
 void setup() {
     Serial.begin(115200);
     delay(1000);
-    Serial.println("M8: filesystem + OTA boot");
+    Serial.println("M8: filesystem boot");
 
     if (!fs_mount()) {
         Serial.println("LittleFS mount FAILED (non-fatal)");
@@ -35,24 +34,17 @@ void setup() {
 
     xTaskCreate(task_camera_entry,  "cam",  TASK_STACK_CAMERA,  nullptr, TASK_PRIO_CAMERA,  nullptr);
     xTaskCreate(task_control_entry, "ctl",  TASK_STACK_CONTROL, nullptr, TASK_PRIO_CONTROL, nullptr);
-    // M6: web task 暂禁用，WiFi 启动电流过大触发 brownout
-    // 用外部 5V/3A 适配器供电后可恢复
     xTaskCreate(task_web_entry,     "web",  TASK_STACK_WEB,     nullptr, TASK_PRIO_WEB,     nullptr);
     xTaskCreate(task_debug_entry,   "dbg",  TASK_STACK_DEBUG,   nullptr, TASK_PRIO_DEBUG,   nullptr);
 
-    esp_task_wdt_init(10, true);  // 10s timeout, panic on trigger
-    esp_task_wdt_add(nullptr);    // 当前 loop task
-
-    // ArduinoOTA 开发用无线烧录
-    ArduinoOTA.begin();
-    Serial.println("ArduinoOTA ready");
+    esp_task_wdt_init(10, true);
+    esp_task_wdt_add(nullptr);
 
     Serial.println("tasks created, control loop running");
 }
 
 void loop() {
     esp_task_wdt_reset();
-    ArduinoOTA.handle();
-    delay(10);
+    delay(1000);
 }
 #endif

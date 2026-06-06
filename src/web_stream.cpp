@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <ArduinoOTA.h>
 #include "img_converters.h"
 #include "camera.h"
 #include "debug.h"
@@ -116,6 +117,9 @@ void web_stream_start() {
 
     server.begin();
     Serial.println("Web server started (static files from LittleFS)");
+
+    ArduinoOTA.begin();
+    Serial.println("ArduinoOTA ready");
 }
 
 void web_stream_stop() {
@@ -124,5 +128,6 @@ void web_stream_stop() {
 }
 
 void web_stream_loop() {
+    ArduinoOTA.handle();
     server.handleClient();
 }
