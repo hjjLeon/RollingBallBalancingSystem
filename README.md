@@ -51,6 +51,15 @@ PlatformIO 会自动检测 `COM5` 为串口并切换回 `esptool` 协议。
 
 浏览器打开 `http://<IP>/` → 固件更新面板，上传 `.bin` 文件后手动确认重启。
 
+### 打包升级（固件+前端 一体化）
+
+`pio run -e esp32cam` 默认会在构建后自动调用 `tools/bundle_firmware.py`，输出
+`.pio/build/esp32cam/firmware_bundled.bin`。该文件含 28 字节自定义包头，
+由 Web OTA 面板上传后可同时升级固件与前端文件（LittleFS）。
+
+> 包格式详见 `docs/superpowers/specs/2026-06-07-firmware-bundle-ota-design.md`。
+> 旧版单 `.bin` 仍可上传，设备会自动回退到"只写固件"模式。
+
 ### ArduinoOTA（平台命令行）
 
 ```bash
