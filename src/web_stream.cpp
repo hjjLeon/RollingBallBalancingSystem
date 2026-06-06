@@ -6,6 +6,8 @@
 #include "camera.h"
 #include "debug.h"
 #include "state.h"
+#include "fs_manager.h"
+#include "web_api.h"
 
 static WebServer server(80);
 
@@ -16,33 +18,45 @@ static WebServer server(80);
 #define WIFI_PASS "your-pass"
 #endif
 
-static void handle_root() {
-    StateSnapshot s = snapshot_get();
-    char html[768];
-    snprintf(html, sizeof(html),
-        "<!DOCTYPE html><html><head>"
-        "<meta http-equiv='refresh' content='1'>"
-        "<title>Ball-on-Plate</title></head><body>"
-        "<h1>Ball-on-Plate v1.1</h1>"
-        "<table border='1' cellpadding='8'>"
-        "<tr><th>State</th><td>%s</td></tr>"
-        "<tr><th>x (norm)</th><td>%.3f</td></tr>"
-        "<tr><th>y (norm)</th><td>%.3f</td></tr>"
-        "<tr><th>alpha_x (rad)</th><td>%.3f</td></tr>"
-        "<tr><th>alpha_y (rad)</th><td>%.3f</td></tr>"
-        "<tr><th>Servo 0 (deg)</th><td>%.1f</td></tr>"
-        "<tr><th>Servo 1 (deg)</th><td>%.1f</td></tr>"
-        "<tr><th>Servo 2 (deg)</th><td>%.1f</td></tr>"
-        "</table>"
-        "<p><a href='/stream'>Live Stream</a></p>"
-        "</body></html>",
-        state_name(s.state),
-        s.x_norm, s.y_norm, s.alpha_x, s.alpha_y,
-        s.angles_deg[0], s.angles_deg[1], s.angles_deg[2]);
-    server.send(200, "text/html", html);
+// --- 静态文件服务 ---
+static String get_content_type(const String& path) {
+    if (path.endsWith(".htm") || path.endsWith(".html")) return "text/html";
+    if (path.endsWith(".css")) return "text/css";
+    if (path.endsWith(".js")) return "application/javascript";
+    return "text/plain";
 }
 
-// JPEG 输出回调：直接写给 HTTP client
+static void serve_static_file(const char* path) {
+    if (!fs_exists(path)) {
+        server.send(404, "text/plain", "Not Found");
+        return;
+    }
+    String content = fs_read(path);
+    server.send(200, get_content_type(path), content);
+}
+
+// --- 页面路由 ---
+static void handle_root() {
+    serve_static_file("/index.html");
+}
+
+static void handle_panel_status() {
+    serve_static_file("/panel_status.htm");
+}
+
+static void handle_panel_files() {
+    serve_static_file("/panel_files.htm");
+}
+
+static void handle_panel_ota() {
+    serve_static_file("/panel_ota.htm");
+}
+
+static void handle_style() {
+    serve_static_file("/style.css");
+}
+
+// --- MJPEG 流（保持现有实现） ---
 static size_t jpg_write_cb(void* arg, size_t index, const void* data, size_t len) {
     (void)index;
     WiFiClient* client = (WiFiClient*)arg;
@@ -70,10 +84,11 @@ static void handle_stream() {
                    jpg_write_cb, &client);
         server.sendContent("\r\n");
 
-        delay(33);  // ~30 fps
+        delay(33);
     }
 }
 
+// --- 启动/停止 ---
 void web_stream_start() {
     WiFi.begin(WIFI_SSID, WIFI_PASS);
     Serial.println("WiFi connecting...");
@@ -87,9 +102,20 @@ void web_stream_start() {
     }
     Serial.print("WiFi OK, IP: ");
     Serial.println(WiFi.localIP());
+
+    // 静态页面路由
     server.on("/", handle_root);
+    server.on("/panel_status", handle_panel_status);
+    server.on("/panel_files", handle_panel_files);
+    server.on("/panel_ota", handle_panel_ota);
+    server.on("/style.css", handle_style);
     server.on("/stream", handle_stream);
+
+    // API 路由
+    web_api_register(server);
+
     server.begin();
+    Serial.println("Web server started (static files from LittleFS)");
 }
 
 void web_stream_stop() {
