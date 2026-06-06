@@ -10,7 +10,7 @@
 // --- 状态 API ---
 static void handle_api_status(WebServer& server) {
     StateSnapshot s = snapshot_get();
-    StaticJsonDocument<256> doc;
+    JsonDocument doc;
     doc["state"] = state_name(s.state);
     doc["x"] = s.x_norm;
     doc["y"] = s.y_norm;
@@ -32,10 +32,10 @@ static void handle_api_fs_list(WebServer& server) {
         server.send(500, "application/json", "{\"ok\":false,\"error\":\"读取失败\"}");
         return;
     }
-    DynamicJsonDocument doc(files.size() * 128 + 64);
+    JsonDocument doc;
     JsonArray arr = doc.to<JsonArray>();
     for (auto& f : files) {
-        JsonObject o = arr.createNestedObject();
+        JsonObject o = arr.add<JsonObject>();
         o["name"] = f.name;
         o["size"] = f.size;
     }
