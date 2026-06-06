@@ -263,7 +263,7 @@ static String g_ota_msg;
 static bool     g_is_bundle = false;
 static uint8_t  g_hdr_buf[sizeof(bundle_header_t)];
 static size_t   g_hdr_pos = 0;
-static uint32_t g_payload_written = 0;     // 已写入 Update 引擎的字节数 (fw 区)
+static uint32_t g_payload_consumed = 0;     // 已消费 (fw+fs 拼接) 字节数
 static uint32_t g_fw_size = 0;             // 打包时固件块大小
 static uint32_t g_fs_size = 0;             // 打包时 littlefs 块大小
 static const esp_partition_t* g_fs_part = nullptr;
@@ -271,7 +271,7 @@ static const esp_partition_t* g_fs_part = nullptr;
 static void ota_reset_state() {
     g_is_bundle = false;
     g_hdr_pos = 0;
-    g_payload_written = 0;
+    g_payload_consumed = 0;
     g_fw_size = 0;
     g_fs_size = 0;
     g_fs_part = nullptr;
@@ -328,6 +328,11 @@ static void handle_api_ota_update(WebServer& server) {
                     Update.abort();
                     return;
                 }
+                if (g_fw_size > OTA_MAX_FW_SIZE) {
+                    g_ota_msg = "固件超出分区";
+                    Update.abort();
+                    return;
+                }
                 // 预擦除 littlefs 分区
                 if (esp_partition_erase_range(g_fs_part, 0, g_fs_part->size) != ESP_OK) {
                     g_ota_msg = "擦除 littlefs 失败";
@@ -347,7 +352,7 @@ static void handle_api_ota_update(WebServer& server) {
                     Update.abort();
                     return;
                 }
-                g_payload_written = sizeof(bundle_header_t);
+                g_payload_consumed = sizeof(bundle_header_t);
             }
         }
         // 剩余字节 (consumed 之后) 留给下面的通用处理
@@ -364,9 +369,9 @@ static void handle_api_ota_update(WebServer& server) {
         if (g_is_bundle) {
             // 当前 chunk 可能横跨 fw/fs 边界
             while (remaining > 0) {
-                if (g_payload_written < g_fw_size) {
+                if (g_payload_consumed < g_fw_size) {
                     // 仍在 fw 区
-                    size_t in_fw = g_fw_size - g_payload_written;
+                    size_t in_fw = g_fw_size - g_payload_consumed;
                     size_t chunk = (remaining < in_fw) ? remaining : in_fw;
                     if (Update.write(p, chunk) != chunk) {
                         g_ota_msg = "固件写入失败";
@@ -375,10 +380,10 @@ static void handle_api_ota_update(WebServer& server) {
                     }
                     p += chunk;
                     remaining -= chunk;
-                    g_payload_written += chunk;
+                    g_payload_consumed += chunk;
                 } else {
                     // 进入 fs 区
-                    size_t in_fs_offset = g_payload_written - g_fw_size;
+                    size_t in_fs_offset = g_payload_consumed - g_fw_size;
                     size_t in_fs_remaining = g_fs_size - in_fs_offset;
                     size_t chunk = (remaining < in_fs_remaining) ? remaining : in_fs_remaining;
                     if (esp_partition_write(g_fs_part, in_fs_offset, p, chunk) != ESP_OK) {
@@ -388,7 +393,7 @@ static void handle_api_ota_update(WebServer& server) {
                     }
                     p += chunk;
                     remaining -= chunk;
-                    g_payload_written += chunk;
+                    g_payload_consumed += chunk;
                 }
             }
         } else {
@@ -398,14 +403,14 @@ static void handle_api_ota_update(WebServer& server) {
                 Update.abort();
                 return;
             }
-            g_payload_written += remaining;
+            g_payload_consumed += remaining;
         }
     }
 
     if (upload.status == UPLOAD_FILE_END) {
         if (g_is_bundle) {
             // 验证收到的总字节数与头部声明一致
-            if (g_payload_written != g_fw_size + g_fs_size) {
+            if (g_payload_consumed != g_fw_size + g_fs_size) {
                 g_ota_msg = "上传字节数不匹配";
                 Update.abort();
                 return;
@@ -457,13 +462,19 @@ void web_api_register(WebServer& server) {
         handle_api_fs_delete(server);
     });
     server.on("/api/ota/update", HTTP_POST, [&server]() {
+        JsonDocument doc;
+        String out;
         if (g_ota_ok) {
-            String body = "{\"ok\":true,\"message\":\"" + g_ota_msg + "\"}";
-            server.send(200, "application/json", body);
+            doc["ok"] = true;
+            doc["message"] = g_ota_msg;
+            serializeJson(doc, out);
+            server.send(200, "application/json", out);
         } else {
             String err = g_ota_msg.isEmpty() ? "上传失败" : g_ota_msg;
-            String body = "{\"ok\":false,\"error\":\"" + err + "\"}";
-            server.send(400, "application/json", body);
+            doc["ok"] = false;
+            doc["error"] = err;
+            serializeJson(doc, out);
+            server.send(400, "application/json", out);
         }
     }, [&server]() {
         handle_api_ota_update(server);
