@@ -5,7 +5,164 @@
 #include "state.h"
 #include "debug.h"
 #include "config.h"
+#include <esp_chip_info.h>
+#include <esp_flash.h>
+#include <esp_timer.h>
+#include <WiFi.h>
 #include <Update.h>
+
+// === CPU 使用率跟踪（idle hook 方式） ===
+static volatile unsigned long idle_tick_core0 = 0;
+static volatile unsigned long idle_tick_core1 = 0;
+
+static bool IRAM_ATTR idle_hook_core0(void) {
+    idle_tick_core0++;
+    return true;
+}
+
+static bool IRAM_ATTR idle_hook_core1(void) {
+    idle_tick_core1++;
+    return true;
+}
+
+static unsigned long last_wall_ticks = 0;
+static unsigned long last_idle_sum = 0;
+
+// 返回 0–100 的 CPU 使用率百分比；首次调用返回 -1
+static int calc_cpu_usage_pct() {
+    TickType_t now = xTaskGetTickCount();
+    unsigned long wall_delta = 0;
+    if (now > last_wall_ticks) {
+        wall_delta = now - last_wall_ticks;
+    }
+    last_wall_ticks = now;
+
+    unsigned long idle_sum = idle_tick_core0 + idle_tick_core1;
+    unsigned long idle_delta = 0;
+    if (idle_sum > last_idle_sum) {
+        idle_delta = idle_sum - last_idle_sum;
+    }
+    last_idle_sum = idle_sum;
+
+    // 双核：wall_delta * 2 个 tick，idle 占比 = idle_delta / (wall_delta * 2)
+    if (wall_delta == 0) return -1;
+    unsigned long total_slots = wall_delta * 2;
+    if (idle_delta > total_slots) idle_delta = total_slots;
+    return (int)(100 - (idle_delta * 100 / total_slots));
+}
+
+// uptime 格式化: millis() → "Xd Xh Xm Xs"
+static String format_uptime() {
+    unsigned long sec = millis() / 1000;
+    unsigned long days = sec / 86400;
+    sec %= 86400;
+    unsigned long hours = sec / 3600;
+    sec %= 3600;
+    unsigned long mins = sec / 60;
+    sec %= 60;
+    char buf[32];
+    if (days > 0) {
+        snprintf(buf, sizeof(buf), "%lud %luh %lum %lus", days, hours, mins, sec);
+    } else {
+        snprintf(buf, sizeof(buf), "%luh %lum %lus", hours, mins, sec);
+    }
+    return String(buf);
+}
+
+// Flash mode 枚举 → 字符串
+static const char* flash_mode_str() {
+    FlashMode_t m = ESP.getFlashChipMode();
+    switch (m) {
+        case FM_QIO:       return "QIO";
+        case FM_QOUT:      return "QOUT";
+        case FM_DIO:       return "DIO";
+        case FM_DOUT:      return "DOUT";
+        case FM_FAST_READ: return "FAST_READ";
+        case FM_SLOW_READ: return "SLOW_READ";
+        default:           return "UNKNOWN";
+    }
+}
+
+// --- 系统信息收集（纯数据 → JSON，不依赖 WebServer）---
+static bool idle_hooks_registered = false;
+
+static void collect_sysinfo(JsonDocument& doc) {
+    // 一次性注册 idle hooks（用于 CPU 使用率采样）
+    if (!idle_hooks_registered) {
+        esp_register_freertos_idle_hook_for_cpu(idle_hook_core0, 0);
+        esp_register_freertos_idle_hook_for_cpu(idle_hook_core1, 1);
+        idle_hooks_registered = true;
+    }
+
+    // 固件
+    doc["version"] = FW_VERSION;
+    doc["built"] = __DATE__ " " __TIME__;
+
+    // CPU
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+    JsonObject cpu = doc["cpu"].to<JsonObject>();
+    cpu["model"] = (chip.model == CHIP_ESP32) ? "ESP32" :
+                   (chip.model == CHIP_ESP32S2) ? "ESP32-S2" :
+                   (chip.model == CHIP_ESP32S3) ? "ESP32-S3" :
+                   (chip.model == CHIP_ESP32C3) ? "ESP32-C3" :
+                   (chip.model == CHIP_ESP32C2) ? "ESP32-C2" :
+                   (chip.model == CHIP_ESP32C6) ? "ESP32-C6" :
+                   (chip.model == CHIP_ESP32H2) ? "ESP32-H2" : "ESP32-?";
+    cpu["cores"] = chip.cores;
+    cpu["freq_mhz"] = getCpuFrequencyMhz();
+    int usage = calc_cpu_usage_pct();
+    if (usage >= 0) {
+        cpu["usage_pct"] = usage;
+    } else {
+        cpu["usage_pct"] = nullptr;  // JSON null — 首次调用
+    }
+
+    // 内存
+    JsonObject mem = doc["mem"].to<JsonObject>();
+    mem["heap_free"] = ESP.getFreeHeap();
+    mem["heap_total"] = ESP.getHeapSize();
+    mem["psram_free"] = ESP.getFreePsram();
+    mem["psram_total"] = ESP.getPsramSize();
+
+    // Flash
+    JsonObject flash = doc["flash"].to<JsonObject>();
+    flash["size_mb"] = (int)(ESP.getFlashChipSize() / (1024 * 1024));
+    flash["speed_mhz"] = (int)(ESP.getFlashChipSpeed() / (1000 * 1000));
+    flash["mode"] = flash_mode_str();
+
+    // 文件系统
+    JsonObject fs = doc["fs"].to<JsonObject>();
+    fs["used_kb"] = (int)(fs_used() / 1024);
+    fs["total_kb"] = (int)(fs_total() / 1024);
+
+    // 网络
+    JsonObject net = doc["net"].to<JsonObject>();
+    if (WiFi.status() == WL_CONNECTED) {
+        net["ssid"] = WiFi.SSID();
+        net["ip"] = WiFi.localIP().toString();
+        net["mac"] = WiFi.macAddress();
+        net["rssi"] = WiFi.RSSI();
+    } else {
+        net["ssid"] = nullptr;
+        net["ip"] = nullptr;
+        net["mac"] = WiFi.macAddress();
+        net["rssi"] = nullptr;
+    }
+
+    // 运行时长
+    doc["uptime"] = format_uptime();
+}
+
+// --- 系统信息 API ---
+static void handle_api_sysinfo(WebServer& server) {
+    JsonDocument doc;
+    collect_sysinfo(doc);
+
+    String out;
+    serializeJson(doc, out);
+    server.send(200, "application/json", out);
+}
 
 // --- 状态 API ---
 static void handle_api_status(WebServer& server) {
@@ -133,6 +290,9 @@ static void handle_api_ota_reboot(WebServer& server) {
 
 // --- 统一注册 ---
 void web_api_register(WebServer& server) {
+    server.on("/api/sysinfo", HTTP_GET, [&server]() {
+        handle_api_sysinfo(server);
+    });
     server.on("/api/status", HTTP_GET, [&server]() {
         handle_api_status(server);
     });
