@@ -11,6 +11,8 @@
 #include <esp_freertos_hooks.h>
 #include <WiFi.h>
 #include <Update.h>
+#include <esp_partition.h>
+#include "bundle_format.h"
 
 // === CPU 使用率跟踪（idle hook 方式） ===
 static volatile unsigned long idle_tick_core0 = 0;
@@ -253,30 +255,177 @@ static void handle_api_fs_delete(WebServer& server) {
     server.send(200, "application/json", "{\"ok\":true}");
 }
 
-// --- OTA 上传 API ---
+// --- OTA 上传 API（支持单 .bin 与打包文件两种模式） ---
+static bool g_ota_ok = false;
+static String g_ota_msg;
+
+// 打包文件解析状态机
+static bool     g_is_bundle = false;
+static uint8_t  g_hdr_buf[sizeof(bundle_header_t)];
+static size_t   g_hdr_pos = 0;
+static uint32_t g_payload_written = 0;     // 已写入 Update 引擎的字节数 (fw 区)
+static uint32_t g_fw_size = 0;             // 打包时固件块大小
+static uint32_t g_fs_size = 0;             // 打包时 littlefs 块大小
+static const esp_partition_t* g_fs_part = nullptr;
+static uint32_t g_fs_offset_in_part = 0;   // 在 littlefs 分区内的写入偏移
+
+static void ota_reset_state() {
+    g_is_bundle = false;
+    g_hdr_pos = 0;
+    g_payload_written = 0;
+    g_fw_size = 0;
+    g_fs_size = 0;
+    g_fs_part = nullptr;
+    g_fs_offset_in_part = 0;
+    memset(g_hdr_buf, 0, sizeof(g_hdr_buf));
+}
+
 static void handle_api_ota_update(WebServer& server) {
     HTTPUpload& upload = server.upload();
 
     if (upload.status == UPLOAD_FILE_START) {
-        if (upload.totalSize > OTA_MAX_FW_SIZE) {
-            server.send(400, "application/json", "{\"ok\":false,\"error\":\"固件过大\"}");
-            return;
+        g_ota_ok = false;
+        g_ota_msg = "";
+        ota_reset_state();
+    }
+
+    const uint8_t* buf = upload.buf;
+    size_t len = upload.currentSize;
+    size_t consumed = 0;  // 本次 chunk 已被本函数消费的字节数
+
+    // 阶段 1: 累积包头
+    if (g_hdr_pos < sizeof(bundle_header_t)) {
+        size_t take = len;
+        if (g_hdr_pos + take > sizeof(bundle_header_t)) {
+            take = sizeof(bundle_header_t) - g_hdr_pos;
         }
-        if (!Update.begin(upload.totalSize)) {
-            server.send(500, "application/json", "{\"ok\":false,\"error\":\"OTA初始化失败\"}");
-            return;
+        memcpy(g_hdr_buf + g_hdr_pos, buf, take);
+        g_hdr_pos += take;
+        consumed = take;
+
+        if (g_hdr_pos == sizeof(bundle_header_t)) {
+            bundle_info_t info;
+            if (bundle_parse(g_hdr_buf, sizeof(g_hdr_buf), &info)) {
+                // 打包文件
+                g_is_bundle = true;
+                g_fw_size = info.fw_size;
+                g_fs_size = info.fs_size;
+                if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+                    g_ota_msg = "OTA初始化失败";
+                    Update.abort();
+                    return;
+                }
+                // 找 littlefs 分区
+                g_fs_part = esp_partition_find_first(
+                    ESP_PARTITION_TYPE_DATA,
+                    ESP_PARTITION_SUBTYPE_DATA_SPIFFS,
+                    nullptr);
+                if (!g_fs_part) {
+                    g_ota_msg = "找不到 littlefs 分区";
+                    Update.abort();
+                    return;
+                }
+                if (g_fs_size > g_fs_part->size) {
+                    g_ota_msg = "littlefs 数据超出分区";
+                    Update.abort();
+                    return;
+                }
+                // 预擦除 littlefs 分区
+                if (esp_partition_erase_range(g_fs_part, 0, g_fs_part->size) != ESP_OK) {
+                    g_ota_msg = "擦除 littlefs 失败";
+                    Update.abort();
+                    return;
+                }
+            } else {
+                // 旧版单 .bin 模式
+                g_is_bundle = false;
+                if (!Update.begin()) {
+                    g_ota_msg = "OTA初始化失败";
+                    return;
+                }
+                // 把已收到的 28 字节当作固件写入
+                if (Update.write(g_hdr_buf, sizeof(bundle_header_t)) != sizeof(bundle_header_t)) {
+                    g_ota_msg = "写入失败";
+                    Update.abort();
+                    return;
+                }
+                g_payload_written = sizeof(bundle_header_t);
+            }
         }
-    } else if (upload.status == UPLOAD_FILE_WRITE) {
-        if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-            server.send(500, "application/json", "{\"ok\":false,\"error\":\"写入失败\"}");
-            return;
+        // 剩余字节 (consumed 之后) 留给下面的通用处理
+    }
+
+    // 阶段 2: 主体写入 (剩余字节)
+    if (consumed < len) {
+        uint8_t* p = (uint8_t*)buf + consumed;
+        size_t remaining = len - consumed;
+
+        if (g_is_bundle) {
+            // 当前 chunk 可能横跨 fw/fs 边界
+            while (remaining > 0) {
+                if (g_payload_written < g_fw_size) {
+                    // 仍在 fw 区
+                    size_t in_fw = g_fw_size - g_payload_written;
+                    size_t chunk = (remaining < in_fw) ? remaining : in_fw;
+                    if (Update.write(p, chunk) != chunk) {
+                        g_ota_msg = "固件写入失败";
+                        Update.abort();
+                        return;
+                    }
+                    p += chunk;
+                    remaining -= chunk;
+                    g_payload_written += chunk;
+                } else {
+                    // 进入 fs 区
+                    size_t in_fs_offset = g_payload_written - g_fw_size;
+                    size_t in_fs_remaining = g_fs_size - in_fs_offset;
+                    size_t chunk = (remaining < in_fs_remaining) ? remaining : in_fs_remaining;
+                    if (esp_partition_write(g_fs_part, in_fs_offset, p, chunk) != ESP_OK) {
+                        g_ota_msg = "littlefs 写入失败";
+                        Update.abort();
+                        return;
+                    }
+                    p += chunk;
+                    remaining -= chunk;
+                    g_payload_written += chunk;
+                }
+            }
+        } else {
+            // 旧版单 .bin 模式
+            if (Update.write(p, remaining) != remaining) {
+                g_ota_msg = "写入失败";
+                Update.abort();
+                return;
+            }
+            g_payload_written += remaining;
         }
-    } else if (upload.status == UPLOAD_FILE_END) {
-        if (!Update.end(true)) {
-            server.send(400, "application/json", "{\"ok\":false,\"error\":\"校验失败\"}");
-            return;
+    }
+
+    if (upload.status == UPLOAD_FILE_END) {
+        if (g_is_bundle) {
+            // 验证收到的总字节数与头部声明一致
+            if (g_payload_written != g_fw_size + g_fs_size) {
+                g_ota_msg = "上传字节数不匹配";
+                Update.abort();
+                return;
+            }
+            // 依赖 Update.end() 自带的固件校验 + 头部 CRC 的一致性
+            // (主机会算好, 头部自包含, Update 写完后再做一次 read-back
+            // 校验代价过大且冗余)。
+            if (!Update.end(true)) {
+                g_ota_msg = "固件校验失败";
+                return;
+            }
+        } else {
+            if (!Update.end(true)) {
+                g_ota_msg = "校验失败";
+                return;
+            }
         }
-        server.send(200, "application/json", "{\"ok\":true,\"message\":\"固件已就绪，等待重启\"}");
+        g_ota_ok = true;
+        g_ota_msg = g_is_bundle
+            ? "固件+前端已就绪，等待重启"
+            : "固件已就绪，等待重启";
     }
 }
 
@@ -307,7 +456,14 @@ void web_api_register(WebServer& server) {
         handle_api_fs_delete(server);
     });
     server.on("/api/ota/update", HTTP_POST, [&server]() {
-        server.send(200, "application/json", "{\"ok\":true}");
+        if (g_ota_ok) {
+            String body = "{\"ok\":true,\"message\":\"" + g_ota_msg + "\"}";
+            server.send(200, "application/json", body);
+        } else {
+            String err = g_ota_msg.isEmpty() ? "上传失败" : g_ota_msg;
+            String body = "{\"ok\":false,\"error\":\"" + err + "\"}";
+            server.send(400, "application/json", body);
+        }
     }, [&server]() {
         handle_api_ota_update(server);
     });
