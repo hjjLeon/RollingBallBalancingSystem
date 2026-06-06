@@ -70,7 +70,9 @@
 
 ```c
 // lib/bundle_format/bundle_format.h
-#define BUNDLE_MAGIC    0xC0DEFACEu   // 大端魔数, 识别"这是打包文件"
+#define BUNDLE_MAGIC    0xC0DEFACEu   // 识别"这是打包文件"。字段按主机字节序存储；
+                                      // 当前打包/解析均在 ESP32 (小端) 与主机 x86 (小端) 上，
+                                      // 因此两端按相同方式 memcmp 即可。跨架构时需改为显式大端。
 #define BUNDLE_VERSION  1u            // 包格式版本
 
 typedef struct __attribute__((packed)) {
@@ -96,9 +98,9 @@ typedef struct __attribute__((packed)) {
 
 ### CRC32 算法
 
-- 标准 IEEE 802.3 CRC32 (zlib/PNG 同款, 多项式 0xEDB88320)
-- 计算范围：包头后所有字节（即 `fw + fs` 两块拼接）
-- 包头内 `crc32` 字段在计算时当作 `0x00000000`
+- 标准 IEEE 802.3 CRC32（zlib/PNG 同款，多项式 0xEDB88320）
+- 计算范围：仅 `fw + fs` 两块拼接（**不含 28 字节包头**）
+- 因此头里的 `crc32` 字段不影响计算值，填什么都不会让计算结果改变
 
 ## 5. 组件分解
 
@@ -234,7 +236,7 @@ pio test -e native -f test_bundle_format
 
 - **不重做现有 OTA API**：`/api/ota/update` 仍然唯一入口，前端面板不需改
 - **保留向后兼容**：旧版单 `.bin`（无包头）依然能用，固件走 `else` 分支
-- **包文件大小上限** = `OTA_MAX_FW_SIZE` + LittleFS 分区大小（~1MB）
+- **包文件大小上限** = `OTA_MAX_FW_SIZE` (1.5MB) + LittleFS 分区大小（由 `min_spiffs.csv` 决定，约为 1MB）
 - **不引入新依赖**：CRC32 用 zlib/标准库计算；ESP32 内置 `esp_partition_*` API
 - **不修改分区表**：`min_spiffs.csv` 保持不变
 
