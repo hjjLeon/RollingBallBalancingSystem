@@ -369,6 +369,8 @@ UAT 全部通过为本特性合并门槛。
 
 `platformio run -t buildfs` 后查看 `data/upload.js` 在 LittleFS 镜像中占用,目标 ≤ 4 KB(压缩前)。
 
+**分区上下文**:`platformio.ini` 中 `board_build.partitions = min_spiffs.csv`,LittleFS 分区约 **190 KB**。当前 `data/` 总占用约 **16.5 KB**(6 个文件),加 4 KB `upload.js` 后约 20.5 KB,余量 > 8 倍,**无空间风险**。OTA 双 app 分区各 ~1.9 MB,与 `OTA_MAX_FW_SIZE = 1.5 MB` 一致。
+
 ## 11. 风险一览
 
 | # | 风险 | 影响 | 缓解 |
