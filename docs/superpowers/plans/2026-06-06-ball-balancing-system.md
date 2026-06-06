@@ -1682,8 +1682,8 @@ Expected: 烧录成功。
 - [ ] **Step 8：commit**
 
 ```bash
-git add src/state.h src/state.cpp src/tasks.cpp src/main.cpp
-git commit -m "M5: closed-loop control — vision -> PID -> IK -> servo wired in task_control"
+git add src/state.h src/state.cpp src/debug.h src/debug.cpp src/tasks.cpp src/main.cpp
+git commit -m "M5: closed-loop control — vision -> PID -> IK -> servo wired in task_control (with debug snapshot)"
 ```
 
 ---
@@ -1727,12 +1727,14 @@ void task_debug_entry(void* arg) {
 Run: `pio run -e esp32cam -t upload && pio device monitor -p COM5`
 Expected: 看到 5Hz 的状态帧输出。
 
-- [ ] **Step 6：commit**
+- [ ] **Step 4：commit**
 
 ```bash
-git add src/debug.h src/debug.cpp src/tasks.cpp src/main.cpp
+git add src/tasks.cpp src/main.cpp
 git commit -m "M5: debug task prints 5Hz state frame (position, PID output, servo angles)"
 ```
+
+> 注：debug.h 和 debug.cpp 已在 Task 5.1 提交，这里不重复 add。
 
 ---
 
