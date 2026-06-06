@@ -6,6 +6,7 @@
 #include "servo_driver.h"
 #include "state.h"
 #include "debug.h"
+#include "web_stream.h"
 #include "config.h"
 
 SemaphoreHandle_t sem_frame_ready = nullptr;
@@ -66,7 +67,11 @@ void task_control_entry(void* arg) {
 
 void task_web_entry(void* arg) {
     (void)arg;
-    vTaskSuspend(nullptr);
+    web_stream_start();
+    while (true) {
+        web_stream_loop();
+        delay(50);
+    }
 }
 
 void task_debug_entry(void* arg) {
