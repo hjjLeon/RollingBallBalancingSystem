@@ -1,26 +1,31 @@
 #include <unity.h>
 #include "fs_manager.h"
+#include <cstring>
 
 void setUp(void) {}
 void tearDown(void) {}
 
-void test_fs_mount_creates_dir(void) {
+void test_fs_mount(void) {
     bool ok = fs_mount();
     TEST_ASSERT_TRUE(ok);
 }
 
 void test_fs_write_and_read(void) {
     const char* data = "hello esp32";
-    bool ok = fs_write("/test.txt", (const uint8_t*)data, 11);
+    bool ok = fs_write("/test.txt", (const uint8_t*)data, strlen(data));
     TEST_ASSERT_TRUE(ok);
 
     String content = fs_read("/test.txt");
     TEST_ASSERT_EQUAL_STRING("hello esp32", content.c_str());
+
+    fs_delete("/test.txt");
 }
 
 void test_fs_exists(void) {
+    fs_write("/test.txt", (const uint8_t*)"x", 1);
     TEST_ASSERT_TRUE(fs_exists("/test.txt"));
     TEST_ASSERT_FALSE(fs_exists("/no_such_file.txt"));
+    fs_delete("/test.txt");
 }
 
 void test_fs_list(void) {
@@ -30,37 +35,40 @@ void test_fs_list(void) {
     std::vector<FsEntry> files;
     bool ok = fs_list(files);
     TEST_ASSERT_TRUE(ok);
-    TEST_ASSERT_TRUE(files.size() >= 2);
+
+    bool found_a = false, found_b = false;
+    for (auto& f : files) {
+        if (f.name == "a.txt") { found_a = true; TEST_ASSERT_EQUAL(1, f.size); }
+        if (f.name == "b.txt") { found_b = true; TEST_ASSERT_EQUAL(2, f.size); }
+    }
+    TEST_ASSERT_TRUE(found_a);
+    TEST_ASSERT_TRUE(found_b);
+
+    fs_delete("/a.txt");
+    fs_delete("/b.txt");
 }
 
 void test_fs_delete(void) {
-    bool ok = fs_delete("/test.txt");
+    fs_write("/del.txt", (const uint8_t*)"x", 1);
+    bool ok = fs_delete("/del.txt");
     TEST_ASSERT_TRUE(ok);
-    TEST_ASSERT_FALSE(fs_exists("/test.txt"));
+    TEST_ASSERT_FALSE(fs_exists("/del.txt"));
 }
 
 void test_fs_size_reporting(void) {
-    size_t used = fs_used();
     size_t total = fs_total();
+    size_t used = fs_used();
     TEST_ASSERT_TRUE(total > 0);
     TEST_ASSERT_TRUE(used <= total);
 }
 
-void test_fs_write_cleanup(void) {
-    // Clean up test files
-    fs_delete("/a.txt");
-    fs_delete("/b.txt");
-    fs_delete("/test.txt");
-}
-
 int main(int argc, char** argv) {
     UNITY_BEGIN();
-    RUN_TEST(test_fs_mount_creates_dir);
+    RUN_TEST(test_fs_mount);
     RUN_TEST(test_fs_write_and_read);
     RUN_TEST(test_fs_exists);
     RUN_TEST(test_fs_list);
     RUN_TEST(test_fs_delete);
     RUN_TEST(test_fs_size_reporting);
-    RUN_TEST(test_fs_write_cleanup);
     return UNITY_END();
 }
