@@ -2,9 +2,9 @@
 
 ## 1. 概述
 
-为 ESP32-CAM 滚球平衡系统 Web 界面的两个上传入口 —— 固件更新 (`panel_ota.htm`) 和文件管理 (`panel_files.htm`) —— 增加上传进度反馈。改动**仅限前端**:抽取一个公共 JS 组件 `upload.js`,在两个面板中复用。后端代码不动。
+为 ESP32-CAM 滚球平衡系统 Web 界面的两个上传入口 —— 固件更新 (`panel_ota.htm`) 和文件管理 (`panel_files.htm`) —— 增加上传进度反馈。改动**以前端为主**:抽取一个公共 JS 组件 `upload.js`,在两个面板中复用;后端仅需在 `web_stream.cpp` 中新增一条静态文件路由(4 行)以暴露 `/upload.js`,**业务逻辑(`web_api.cpp`)零改动**。
 
-显示元素:实时进度条 + 百分比 + 实时速度 (KB/s) + 已传/总量 + 预计剩余时间 (ETA)。100% 之后到服务端响应回来之间显示"校验中…"伪忙状态。支持取消。
+显示元素:实时进度条 + 百分比 + 实时速度 (KB/s) + 已传/总量 + 预计剩余时间 (ETA)。100% 之后到服务端响应回来之间显示"校验中…"伪忙状态(至少可见 300 ms)。支持取消。
 
 ## 2. 范围与文件变更清单
 
@@ -14,9 +14,18 @@
 | `data/style.css` | 修改 | 新增进度条 / 状态变体样式(`.upload-progress` 及 `data-state` 变体) |
 | `data/panel_ota.htm` | 修改 | 引用 `upload.js`,简化为薄壳调用;增加 `#progress-mount` 容器 |
 | `data/panel_files.htm` | 修改 | 引用 `upload.js`,简化为薄壳调用;增加 `#progress-mount` 容器 |
-| `src/web_api.cpp` | **不动** | 后端零改动 — 这是本设计的核心保障 |
-| `src/web_stream.cpp` | **不动** | `/upload.js` 走现有 LittleFS 静态文件路由,无需新增 |
+| `src/web_stream.cpp` | 修改(微) | **新增 4 行**:`handle_upload_js()` 静态文件 handler + `server.on("/upload.js", ...)` 路由注册。复用现有 `serve_static_file()` 与 `get_content_type()`(`.js` MIME 已支持)。 |
+| `src/web_api.cpp` | **不动** | 业务后端零改动 — 不动 OTA / 上传任何状态机 |
 | `src/config.h` | **不动** | 无新增宏 |
+
+`web_stream.cpp` 新增代码:
+```cpp
+static void handle_upload_js() {
+    serve_static_file("/upload.js");
+}
+// 在 web_stream_start() 中,与其它静态路由并列:
+server.on("/upload.js", handle_upload_js);
+```
 
 依赖:浏览器原生 `XMLHttpRequest`,无第三方库。
 
@@ -248,15 +257,43 @@ function maybeRender(t) {
 [idle]
   ↓ startUpload()
 [uploading]      onprogress 持续更新
-  ↓ xhr.upload.onload(loaded===total)
+  ↓ xhr.upload.onload(loaded===total),记录 verifyStartTs
 [verifying]      进度条钉 100%、文案 verifyingText、速度/ETA 行清空
   ↓ xhr.onload(ok:true)         ↓ xhr.onload(ok:false) / onerror
 [success]                       [error]
+                ↑
+                两条转出都受 VERIFY_MIN_MS = 300 ms 保护(见 6.6)
 ```
 
 `[verifying]` 阶段不显示速度/ETA — 数据已全部送出,继续显示的"速度"会衰减到 0,反而误导。
 
-### 6.6 退化:`lengthComputable === false`
+### 6.6 校验态最小驻留时间
+
+`xhr.upload.onload` 触发后,立即切到 `verifying`。但如果 `xhr.onload`(整个响应)在极短时间内紧接而来(典型场景:上传 10 KB 小文件,服务端写入瞬间完成),用户会看到 "verifying" 状态闪烁一帧就跳走,反而比"什么都没有"更糟。
+
+为此引入最小驻留时间 `VERIFY_MIN_MS = 300`:
+
+```js
+const VERIFY_MIN_MS = 300;
+let verifyStartTs = null;
+
+function onUploadLoad() {                 // xhr.upload.onload
+  setState('verifying');
+  verifyStartTs = performance.now();
+}
+
+function onResponse(result) {              // xhr.onload / onerror 内部
+  const elapsed = performance.now() - verifyStartTs;
+  const delay = Math.max(0, VERIFY_MIN_MS - elapsed);
+  setTimeout(() => finalize(result), delay);
+}
+```
+
+效果:
+- 大固件(verifying 真实 3–8 秒):`delay = 0`,即时切换,无额外等待。
+- 小文件(verifying 真实 10 ms):`delay ≈ 290 ms`,凑齐 300 ms 才切换,用户能感知到"校验中"。
+
+### 6.7 退化:`lengthComputable === false`
 
 FormData 上传时 `e.lengthComputable` 永远为 true,理论上不会触发。但 `upload.js` 内部仍保留分支:此时进度条改为不确定进度条(纯 CSS 流动条纹),速度/ETA 显示 `—`。
 
@@ -312,8 +349,8 @@ UAT 全部通过为本特性合并门槛。
 
 | # | 场景 | 期望 |
 |---|------|------|
-| 1 | OTA 上传 1.5 MB 正常固件 | 进度条平滑;速度落在 50–500 KB/s;ETA 单调递减;100% → "校验中…(写入 flash、SHA 校验)" ≥1s → 成功绿 + [立即重启] |
-| 2 | 文件管理上传 10 KB 配置 | 进度可能瞬间到 100% → 立刻成功 → 文件列表刷新 |
+| 1 | OTA 上传 1.5 MB 正常固件 | 进度条平滑;速度落在 50–500 KB/s;ETA 单调递减(允许小幅抖动);100% → "校验中…(写入 flash、SHA 校验)" **可观察到至少 1 秒**(因 SHA 校验慢) → 成功绿 + [立即重启] |
+| 2 | 文件管理上传 10 KB 配置 | 进度可能瞬间到 100% → "处理中…" **可见 ≥ 300 ms**(由 `VERIFY_MIN_MS` 保证) → 成功 → 文件列表刷新 |
 | 3 | 上传 50% 时点 [取消] | 进度区消失;立即同一文件重新上传成功 |
 | 4 | 上传中断 WiFi 5 秒再连 | 红色 + "网络错误" + [重试];点 [重试] 成功 |
 | 5 | OTA 选非 `.bin` 后缀 | 前端 `alert` 拦截,不发请求,进度区不出现 |
@@ -343,7 +380,8 @@ UAT 全部通过为本特性合并门槛。
 特性完成的判据:
 
 1. `data/upload.js`、修改后的 `data/style.css`、`data/panel_ota.htm`、`data/panel_files.htm` 已提交。
-2. `src/` 下任何 `.cpp` / `.h` 文件**未被修改**(可用 `git diff src/` 验证)。
+2. `src/web_stream.cpp` 仅新增 1 个 handler 函数 + 1 行 `server.on("/upload.js", ...)` 注册(共 4 行,见 §2);**`src/` 下其它 `.cpp` / `.h` 文件未被修改**(可用 `git diff src/ ':!src/web_stream.cpp'` 验证为空)。
 3. 第 10.2 节 12 项 UAT 全部通过,并在 PR 描述中逐项打勾。
 4. `pio run -e esp32cam -t buildfs` 成功,生成的 LittleFS 镜像可上传。
 5. `data/upload.js` 体积 ≤ 4 KB(未压缩)。
+6. 浏览器直接 `GET http://<device>/upload.js` 返回 200 + `application/javascript`(回归 §2 新增路由)。
