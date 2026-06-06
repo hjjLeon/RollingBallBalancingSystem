@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="/style.css">
+<div class="panel">
+<h2>固件更新</h2>
+<div class="upload-zone">
+    <input type="file" id="fw-input" accept=".bin">
+    <button class="btn" onclick="uploadFirmware()">上传固件</button>
+    <span id="fw-msg"></span>
+</div>
+<div id="ota-status">
+    <span id="ota-msg"></span>
+    <button class="btn btn-green" id="reboot-btn" style="display:none" onclick="reboot()">立即重启</button>
+</div>
+<p style="margin-top:12px;font-size:13px;opacity:0.6">
+    上传 .bin 固件文件，校验通过后手动确认重启。若新固件启动失败，ESP32 会自动回滚。
+</p>
+<script>
+function uploadFirmware() {
+    var input = document.getElementById('fw-input');
+    if (!input.files.length) return;
+    var file = input.files[0];
+    if (!file.name.endsWith('.bin')) { alert('请选择 .bin 固件文件'); return; }
+
+    var msg = document.getElementById('fw-msg');
+    msg.textContent = '上传中...';
+
+    var reader = new FileReader();
+    reader.onload = function() {
+        fetch('/api/ota/update', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: reader.result
+        }).then(function(r) { return r.json(); }).then(function(j) {
+            var box = document.getElementById('ota-status');
+            var otaMsg = document.getElementById('ota-msg');
+            var btn = document.getElementById('reboot-btn');
+            box.classList.add('show');
+            if (j.ok) {
+                otaMsg.textContent = j.message;
+                btn.style.display = 'inline-block';
+                msg.textContent = '上传完成';
+            } else {
+                otaMsg.textContent = '失败: ' + j.error;
+                btn.style.display = 'none';
+                msg.textContent = '上传失败';
+            }
+        }).catch(function() {
+            document.getElementById('fw-msg').textContent = '网络错误';
+        });
+    };
+    reader.readAsArrayBuffer(file);
+}
+function reboot() {
+    if (!confirm('确定重启设备？')) return;
+    fetch('/api/ota/reboot', { method: 'POST' }).then(function() {
+        document.getElementById('ota-msg').textContent = '设备正在重启...';
+        document.getElementById('reboot-btn').style.display = 'none';
+    });
+}
+</script>
+</div>

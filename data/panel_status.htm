@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="/style.css">
+<div class="panel">
+<h2>系统状态</h2>
+<div class="status-row">
+    <span>状态：</span><span id="state" class="status-badge badge-other">--</span>
+</div>
+<table>
+    <tr><th>X (归一化)</th><td id="x">--</td></tr>
+    <tr><th>Y (归一化)</th><td id="y">--</td></tr>
+    <tr><th>Alpha X (rad)</th><td id="ax">--</td></tr>
+    <tr><th>Alpha Y (rad)</th><td id="ay">--</td></tr>
+    <tr><th>舵机 0</th><td id="s0">--</td></tr>
+    <tr><th>舵机 1</th><td id="s1">--</td></tr>
+    <tr><th>舵机 2</th><td id="s2">--</td></tr>
+</table>
+<div id="stream-toggle">
+    <button class="btn btn-green" id="stream-on" onclick="startStream()">开启视频</button>
+    <button class="btn btn-danger" id="stream-off" style="display:none" onclick="stopStream()">关闭视频</button>
+</div>
+<div id="video-stream"><img id="stream-img" src="" alt="MJPEG"></div>
+<script>
+function updateStatus() {
+    fetch('/api/status').then(function(r) { return r.json(); }).then(function(s) {
+        document.getElementById('state').textContent = s.state;
+        var badge = document.getElementById('state');
+        badge.className = 'status-badge ' + (s.state === 'BALANCE' ? 'badge-balance' : s.state === 'FAULT' ? 'badge-fault' : 'badge-other');
+        document.getElementById('x').textContent = s.x.toFixed(3);
+        document.getElementById('y').textContent = s.y.toFixed(3);
+        document.getElementById('ax').textContent = s.ax.toFixed(4);
+        document.getElementById('ay').textContent = s.ay.toFixed(4);
+        document.getElementById('s0').textContent = s.s0.toFixed(1) + '°';
+        document.getElementById('s1').textContent = s.s1.toFixed(1) + '°';
+        document.getElementById('s2').textContent = s.s2.toFixed(1) + '°';
+    });
+}
+function startStream() {
+    document.getElementById('video-stream').classList.add('show');
+    document.getElementById('stream-img').src = '/stream';
+    document.getElementById('stream-on').style.display = 'none';
+    document.getElementById('stream-off').style.display = 'inline-block';
+}
+function stopStream() {
+    document.getElementById('video-stream').classList.remove('show');
+    document.getElementById('stream-img').src = '';
+    document.getElementById('stream-on').style.display = 'inline-block';
+    document.getElementById('stream-off').style.display = 'none';
+}
+setInterval(updateStatus, 1000);
+updateStatus();
+</script>
+</div>

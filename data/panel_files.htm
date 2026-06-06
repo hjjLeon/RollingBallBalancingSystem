@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="/style.css">
+<div class="panel">
+<h2>文件管理</h2>
+<div class="upload-zone">
+    <input type="file" id="file-input">
+    <button class="btn" onclick="uploadFile()">上传</button>
+    <span id="upload-msg"></span>
+</div>
+<table>
+    <thead><tr><th>文件名</th><th>大小</th><th>操作</th></tr></thead>
+    <tbody id="file-list"></tbody>
+</table>
+<script>
+function loadFiles() {
+    fetch('/api/fs/list').then(function(r) { return r.json(); }).then(function(files) {
+        var tbody = document.getElementById('file-list');
+        tbody.innerHTML = '';
+        files.forEach(function(f) {
+            var size = f.size < 1024 ? f.size + ' B' : (f.size / 1024).toFixed(1) + ' KB';
+            tbody.innerHTML += '<tr><td>' + f.name + '</td><td>' + size + '</td><td><button class="btn btn-danger" onclick="deleteFile(\'' + f.name + '\')">删除</button></td></tr>';
+        });
+    });
+}
+function uploadFile() {
+    var input = document.getElementById('file-input');
+    if (!input.files.length) return;
+    var form = new FormData();
+    form.append('file', input.files[0]);
+    var msg = document.getElementById('upload-msg');
+    msg.textContent = '上传中...';
+    fetch('/api/fs/upload', { method: 'POST', body: form }).then(function(r) { return r.json(); }).then(function(j) {
+        msg.textContent = j.ok ? '上传成功' : ('错误: ' + j.error);
+        if (j.ok) { input.value = ''; loadFiles(); }
+    });
+}
+function deleteFile(name) {
+    if (!confirm('删除 ' + name + ' ？')) return;
+    var form = new FormData();
+    form.append('f', name);
+    fetch('/api/fs/delete', { method: 'POST', body: form }).then(function(r) { return r.json(); }).then(function(j) {
+        if (j.ok) loadFiles();
+        else alert('删除失败: ' + j.error);
+    });
+}
+loadFiles();
+</script>
+</div>

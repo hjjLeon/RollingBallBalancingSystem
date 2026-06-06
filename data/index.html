@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ball-on-Plate v1.2</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<nav>
+    <button class="active" onclick="switchPanel('panel_status',this)">状态</button>
+    <button onclick="switchPanel('panel_files',this)">文件管理</button>
+    <button onclick="switchPanel('panel_ota',this)">固件更新</button>
+</nav>
+<iframe id="content" src="/panel_status"></iframe>
+<script>
+function switchPanel(name, btn) {
+    document.querySelectorAll('nav button').forEach(function(b) {
+        b.classList.remove('active');
+    });
+    btn.classList.add('active');
+    document.getElementById('content').src = '/' + name;
+}
+</script>
+</body>
+</html>
