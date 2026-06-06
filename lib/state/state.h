@@ -21,3 +21,12 @@ struct StateSnapshot {
 // 当前状态（无锁，4 字节原子读）
 extern volatile SystemState g_state;
 const char* state_name(SystemState s);
+
+struct StateInput {
+    bool ball_found;
+    bool ball_in_bounds;  // sqrt(x^2+y^2) < STATE_FAULT_RADIUS_NORM
+    unsigned long no_ball_frames;
+    unsigned long out_of_bounds_frames;
+};
+
+SystemState state_transition(SystemState current, const StateInput& in);
