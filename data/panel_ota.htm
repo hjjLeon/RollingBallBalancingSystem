@@ -25,31 +25,29 @@ function uploadFirmware() {
     var msg = document.getElementById('fw-msg');
     msg.textContent = '上传中...';
 
-    var reader = new FileReader();
-    reader.onload = function() {
-        fetch('/api/ota/update', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            body: reader.result
-        }).then(function(r) { return r.json(); }).then(function(j) {
-            var box = document.getElementById('ota-status');
-            var otaMsg = document.getElementById('ota-msg');
-            var btn = document.getElementById('reboot-btn');
-            box.classList.add('show');
-            if (j.ok) {
-                otaMsg.textContent = j.message;
-                btn.style.display = 'inline-block';
-                msg.textContent = '上传完成';
-            } else {
-                otaMsg.textContent = '失败: ' + j.error;
-                btn.style.display = 'none';
-                msg.textContent = '上传失败';
-            }
-        }).catch(function() {
-            document.getElementById('fw-msg').textContent = '网络错误';
-        });
-    };
-    reader.readAsArrayBuffer(file);
+    var form = new FormData();
+    form.append('file', file);
+
+    fetch('/api/ota/update', {
+        method: 'POST',
+        body: form
+    }).then(function(r) { return r.json(); }).then(function(j) {
+        var box = document.getElementById('ota-status');
+        var otaMsg = document.getElementById('ota-msg');
+        var btn = document.getElementById('reboot-btn');
+        box.classList.add('show');
+        if (j.ok) {
+            otaMsg.textContent = j.message;
+            btn.style.display = 'inline-block';
+            msg.textContent = '上传完成';
+        } else {
+            otaMsg.textContent = '失败: ' + j.error;
+            btn.style.display = 'none';
+            msg.textContent = '上传失败';
+        }
+    }).catch(function() {
+        document.getElementById('fw-msg').textContent = '网络错误';
+    });
 }
 function reboot() {
     if (!confirm('确定重启设备？')) return;
