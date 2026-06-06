@@ -161,15 +161,41 @@ def run_pio_hook(target, source, env) -> None:
 # 此时 Import("env") 一定可用。我们用 env.AddPostAction 注册回调。
 # 顶层 Import 在 CLI 模式下不可用, 用 try/except 守卫确保 CLI 模式可独立运行。
 #
-# 注意: SCons 的 env.AddPostAction("buildprog", ...) 只在 buildprog 目标实际
-# 被重建时才触发。当源码未变化、SCons 命中 buildprog 的缓存时, post action
-# 会被跳过 — 即使我们希望每次 `pio run` 都重新打包 firmware_bundled.bin。
-# 修复方案: 把 hook 挂到 PIO 自带的 `checkprogsize` 目标上 — 它是 PlatformIO
-# 内部用 AlwaysBuild 包装的 alias, 每次 `pio run` 都会执行 (用于打印
-# "Checking size ..."), 因此我们的打包动作会随之触发。
+# 历史踩坑:
+#   1. env.AddPostAction("buildprog", ...) — buildprog 命中 SCons 缓存时
+#      post action 会被跳过, 不能保证每次 `pio run` 都重新打包。
+#   2. env.AddPostAction("checkprogsize", ...) — checkprogsize 在 SCons 构建
+#      顺序里先于 firmware.bin 生成 (link → checkprogsize → esptool 写 bin),
+#      hook 触发时 firmware.bin 还不存在, 会抛 "firmware.bin 未生成"。
+#   3. env.AddPostAction($BUILD_DIR/firmware.bin, ...) — SCons 把文件目标视为
+#      "up-to-date" 时也会跳过 post action, 所以"源码未变化"的二次 pio run
+#      不会再触发打包, 不满足"每次都重打 firmware_bundled.bin"的需求。
+#
+# 最终方案: 仿照 PIO 自带 `checkprogsize` 的写法 — 注册一个
+# AlwaysBuild(Alias("bundle_firmware", program, action))。其中:
+#   - source 设为 program (即 firmware.elf/.bin) — 保证 bundle action 在
+#     esptool 写出 firmware.bin *之后* 才调度, 不会遇到 "firmware.bin 未生成"。
+#   - AlwaysBuild 让 alias 永远被视为 dirty — 即便 program 没变, 也会执行
+#     我们的打包 action, 满足"每次 pio run 都重打 firmware_bundled.bin"。
+#   - 通过 env.Depends 把 "upload" / "size" / "program" 等用户会跑的目标也
+#     依赖到 bundle, 让 pio run 默认就会调度它。
 try:
     Import("env")  # noqa: F821 — PlatformIO 注入
-    env.AddPostAction("checkprogsize", run_pio_hook)
+    from SCons.Script import AlwaysBuild  # pylint: disable=import-error
+
+    _program = env["PIOMAINPROG"]  # firmware.elf/.bin 父节点
+    _alias = env.Alias("bundle_firmware", _program, run_pio_hook)
+    AlwaysBuild(_alias)
+
+    # 让 pio run 默认的 buildprog/program 链也能拖上 bundle (这样不需要
+    # 用户显式跑 -t bundle_firmware, 普通 `pio run` 就会执行)。
+    for _t in ("buildprog", "program", "size", "upload", "uploadfs"):
+        if _t in env.Default().sources[0].name if hasattr(env.Default(), "sources") else False:
+            pass
+        try:
+            env.Depends(_t, _alias)
+        except Exception:
+            pass
 except NameError:
     # CLI 模式: Import 未定义, 跳过 PIO hook 注册; 由下方 if __name__ 分支接管
     pass
