@@ -62,6 +62,16 @@
 
         function setState(s) { rootEl.setAttribute('data-state', s); }
 
+        var verifyStartTs = null;
+
+        function enterVerifying() {
+            setState('verifying');
+            verifyStartTs = performance.now();
+            fillEl.style.width = '100%';
+            pctEl.textContent = '100%';
+            statsEl.textContent = '⟳ ' + verifyingText;
+        }
+
         // ---- 进度算法状态 ----
         var samples = [];              // [{t, loaded}, ...] 1s 滑窗
         var etaSmoothed = null;        // EMA 平滑后的 ETA
@@ -127,6 +137,7 @@
         var xhr = new XMLHttpRequest();
         xhr.open('POST', opts.url);
         xhr.upload.onprogress = onProgress;
+        xhr.upload.onload = function () { enterVerifying(); };
 
         xhr.onload = function () {
             finalize(parseResponse(xhr));
@@ -160,10 +171,20 @@
         }
 
         function finalize(result) {
+            // 若已进入 verifying,保证最小驻留时间
+            var delay = 0;
+            if (verifyStartTs !== null) {
+                var elapsed = performance.now() - verifyStartTs;
+                delay = Math.max(0, VERIFY_MIN_MS - elapsed);
+            }
+            setTimeout(function () { applyFinal(result); }, delay);
+        }
+
+        function applyFinal(result) {
             release();
             if (result.ok) {
                 setState('success');
-                statsEl.textContent = '✓ 完成';
+                statsEl.textContent = '✓ 已完成';
                 if (opts.onSuccess) opts.onSuccess(result.data);
             } else {
                 setState('error');
@@ -175,6 +196,12 @@
         function release() {
             mountEl.dataset.uploadActive = '';
         }
+
+        cancelEl.onclick = function () { xhr.abort(); };
+        retryEl.onclick = function () {
+            release();              // 先释放重入锁
+            startUpload(opts);      // 用同一 opts 重新启动
+        };
 
         xhr.send(form);
 
