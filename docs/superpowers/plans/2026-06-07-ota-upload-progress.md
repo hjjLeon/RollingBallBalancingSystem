@@ -70,7 +70,7 @@ Run:
 grep -n "g_ota_ok\|g_ota_msg" src/web_api.cpp
 ```
 
-Expected: 至少 6 处出现(声明、START 重置、ERROR 设、END 设、最终 server.send 分支)。
+Expected: 至少 10 处出现(声明 2 处 + START 重置 2 处 + ERROR 设 2 处 + END 设 2 处 + 最终 server.send 分支 2+ 处)。实际值约 11。
 
 - [ ] **Step 4: 单独提交 panel_ota.htm 改动**
 
@@ -153,9 +153,12 @@ Expected: ESP-OTA 上传成功,设备在 `192.168.1.10` 重启。
 Run:
 ```bash
 curl -i http://192.168.1.10/upload.js
+curl -i http://192.168.1.10/style.css | head -3
 ```
 
-Expected: `HTTP/1.1 404 Not Found` + body `Not Found`(来自 `serve_static_file` 的 fs_exists 失败分支)。**确认不是 404 from "no route" — 任何 404 body 是 "Not Found" 都说明路由命中**。对照:`curl -i http://192.168.1.10/nonexistent.js` 应该是浏览器默认 404 页(WebServer 内置 404 文本格式不同)。
+Expected:
+- `/upload.js` → `HTTP/1.1 404 Not Found` + body `Not Found`(来自 `serve_static_file` 的 `fs_exists` 失败分支 — 见 `web_stream.cpp:32`)
+- `/style.css` → `HTTP/1.1 200 OK` + `Content-Type: text/css`(已知好的 sibling 路由,证明 `serve_static_file` 工作正常,且 `/upload.js` 的 404 来自我们注册的 handler 而非 WebServer 内置缺省 404)
 
 - [ ] **Step 6: 提交**
 
@@ -602,7 +605,7 @@ git commit -m "feat(upload): verifying state with 300ms min dwell + cancel/retry
 
 - [ ] **Step 1: 整文件覆盖 panel_ota.htm**
 
-把 `data/panel_ota.htm` **整文件**替换为:
+先 `cat data/panel_ota.htm` 过一遍当前文件,确认没有本计划之外引入的内联 script/style(目前应只含 `<link rel="stylesheet" href="/style.css">` + 一个 `<script>` 块)。然后把 `data/panel_ota.htm` **整文件**替换为:
 
 ```html
 <!DOCTYPE html>
@@ -680,7 +683,7 @@ git commit -m "feat(ota): integrate /upload.js — progress bar + speed + ETA + 
 
 - [ ] **Step 1: 整文件覆盖 panel_files.htm**
 
-把 `data/panel_files.htm` **整文件**替换为:
+先 `cat data/panel_files.htm` 过一遍,确认没有本计划之外引入的内联依赖。然后把 `data/panel_files.htm` **整文件**替换为:
 
 ```html
 <!DOCTYPE html>
@@ -858,7 +861,7 @@ Expected: ≥ 5(`.upload-progress` 出现在多个选择器中)。
 
 - [ ] **UAT #9: OTA 成功后点 [立即重启]**
   操作:UAT #1 成功后点 [立即重启]
-  期望:设备重启;~10 秒后 `curl http://192.168.1.10/api/sysinfo | grep version` 返新 `FW_VERSION`(若 spec 期间未 bump,与上次相同)
+  期望:设备重启;~10 秒后 `curl -s http://192.168.1.10/api/sysinfo | python -c "import sys, json; print(json.load(sys.stdin)['version'])"` 返回 `1.1.0`(由 Task 0 Step 6 写入 `config.h`)。
 
 - [ ] **UAT #10: 上传期间观察其它 API**
   操作:开始 UAT #1,期间另一终端 `watch -n 0.5 'curl -s --max-time 2 http://192.168.1.10/api/status'`
