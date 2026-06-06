@@ -68,3 +68,14 @@
 #define VISION_HSV_V_MIN  50
 #define VISION_HSV_V_MAX  255
 #define VISION_MIN_PIXELS  20
+
+// === 文件系统 ===
+#define FS_MAX_FILENAME_LEN 64
+#define FS_MAX_FILE_SIZE    (512 * 1024)  // 512KB 单文件上限
+
+// === OTA ===
+#define OTA_MAX_FW_SIZE     (1500 * 1024) // 1.5MB 固件上限
+#define OTA_REBOOT_DELAY_MS 1000          // 确认后重启延时
+
+// === 文件管理 API ===
+#define API_PATH_MAX 128
