@@ -16,33 +16,33 @@ ESP32-CAM 滚球平衡控制系统 —— 机器视觉 + PID 控制 + 三舵机�
 pio pkg install
 
 # 编译
-pio run
+pio run -e esp32cam
 
 # 烧录固件（默认 WiFi OTA，设备需已连接 WiFi）
-pio run -t upload
+pio run -e esp32cam -t upload
 
 # USB 串口烧录（替代方式）
-pio run -t upload --upload-port COM5
+pio run -e esp32cam -t upload --upload-port COM5
 
 # 烧录前端文件到 LittleFS
-pio run -t uploadfs
+pio run -e esp32cam -t uploadfs
 
 # 查看串口日志
-pio device monitor
+pio device monitor -e esp32cam
 ```
 
 ## 上传方式
 
 ### WiFi OTA（默认）
 
-`upload_port` 已设为 `192.168.1.10`，`upload_protocol = espota`。编译后执行 `pio run -t upload` 即可无线烧录。
+`upload_port` 已设为 `192.168.1.10`，`upload_protocol = espota`。编译后执行 `pio run -e esp32cam -t upload` 即可无线烧录。
 
 **条件：** 设备已连接 WiFi，且本机与设备在同一局域网。若设备 IP 变更，修改 `platformio.ini` 中的 `upload_port`。
 
 ### USB 串口（备用）
 
 ```bash
-pio run -t upload --upload-port COM5
+pio run -e esp32cam -t upload --upload-port COM5
 ```
 
 PlatformIO 会自动检测 `COM5` 为串口并切换回 `esptool` 协议。
