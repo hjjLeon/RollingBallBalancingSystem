@@ -8,6 +8,7 @@
 #include <esp_chip_info.h>
 #include <esp_flash.h>
 #include <esp_timer.h>
+#include <esp_freertos_hooks.h>
 #include <WiFi.h>
 #include <Update.h>
 

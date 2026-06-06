@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="/style.css">
+<div class="panel">
+<h2>系统信息</h2>
+
+<div class="info-grid">
+    <!-- 固件卡片 -->
+    <div class="info-card">
+        <div class="info-card-title">固件</div>
+        <table class="info-table">
+            <tr><td>版本</td><td id="sys-version">--</td></tr>
+            <tr><td>编译时间</td><td id="sys-built">--</td></tr>
+            <tr><td>运行时长</td><td id="sys-uptime">--</td></tr>
+        </table>
+    </div>
+
+    <!-- CPU 卡片 -->
+    <div class="info-card">
+        <div class="info-card-title">CPU</div>
+        <table class="info-table">
+            <tr><td>型号</td><td id="sys-cpu-model">--</td></tr>
+            <tr><td>核心</td><td id="sys-cpu-cores">--</td></tr>
+            <tr><td>频率</td><td id="sys-cpu-freq">--</td></tr>
+            <tr><td>使用率</td><td id="sys-cpu-usage">--</td></tr>
+        </table>
+    </div>
+
+    <!-- 网络卡片 -->
+    <div class="info-card" id="net-card">
+        <div class="info-card-title">网络</div>
+        <table class="info-table">
+            <tr><td>SSID</td><td id="sys-net-ssid">--</td></tr>
+            <tr><td>IP</td><td id="sys-net-ip">--</td></tr>
+            <tr><td>MAC</td><td id="sys-net-mac">--</td></tr>
+            <tr><td>RSSI</td><td id="sys-net-rssi">--</td></tr>
+        </table>
+    </div>
+
+    <!-- 内存卡片 -->
+    <div class="info-card">
+        <div class="info-card-title">内存</div>
+        <table class="info-table">
+            <tr><td>Heap 空闲</td><td id="sys-mem-heap-free">--</td></tr>
+            <tr><td>Heap 总计</td><td id="sys-mem-heap-total">--</td></tr>
+        </table>
+        <table class="info-table" id="psram-table" style="display:none">
+            <tr><td>PSRAM 空闲</td><td id="sys-mem-psram-free">--</td></tr>
+            <tr><td>PSRAM 总计</td><td id="sys-mem-psram-total">--</td></tr>
+        </table>
+    </div>
+
+    <!-- Flash / 文件系统卡片 -->
+    <div class="info-card">
+        <div class="info-card-title">Flash & 文件系统</div>
+        <table class="info-table">
+            <tr><td>Flash 大小</td><td id="sys-flash-size">--</td></tr>
+            <tr><td>Flash 速度</td><td id="sys-flash-speed">--</td></tr>
+            <tr><td>Flash 模式</td><td id="sys-flash-mode">--</td></tr>
+            <tr><td>LittleFS 已用</td><td id="sys-fs-used">--</td></tr>
+            <tr><td>LittleFS 总计</td><td id="sys-fs-total">--</td></tr>
+        </table>
+    </div>
+</div>
+
+<div class="sysinfo-actions">
+    <button class="btn" id="refresh-btn" onclick="loadSysinfo()">刷新</button>
+    <span id="refresh-msg"></span>
+</div>
+
+<script>
+function formatSize(kb) {
+    if (kb === null || kb === undefined) return '--';
+    if (kb >= 1024) { return (kb / 1024).toFixed(1) + ' MB'; }
+    return kb + ' KB';
+}
+
+function loadSysinfo() {
+    var msg = document.getElementById('refresh-msg');
+    msg.textContent = '加载中...';
+    var btn = document.getElementById('refresh-btn');
+    btn.disabled = true;
+
+    fetch('/api/sysinfo').then(function(r) { return r.json(); }).then(function(s) {
+        // 固件
+        document.getElementById('sys-version').textContent = s.version || '--';
+        document.getElementById('sys-built').textContent = s.built || '--';
+        document.getElementById('sys-uptime').textContent = s.uptime || '--';
+
+        // CPU
+        document.getElementById('sys-cpu-model').textContent = s.cpu.model || '--';
+        document.getElementById('sys-cpu-cores').textContent = s.cpu.cores != null ? s.cpu.cores : '--';
+        document.getElementById('sys-cpu-freq').textContent = s.cpu.freq_mhz != null ? s.cpu.freq_mhz + ' MHz' : '--';
+        var usage = s.cpu.usage_pct;
+        document.getElementById('sys-cpu-usage').textContent = (usage != null) ? usage + '%' : '--';
+
+        // 网络
+        var ssid = s.net.ssid;
+        var ip = s.net.ip;
+        var rssi = s.net.rssi;
+        if (ssid != null) {
+            document.getElementById('sys-net-ssid').textContent = ssid;
+            document.getElementById('sys-net-ip').textContent = ip;
+            document.getElementById('sys-net-rssi').textContent = rssi + ' dBm';
+        } else {
+            document.getElementById('sys-net-ssid').textContent = '未连接';
+            document.getElementById('sys-net-ip').textContent = '--';
+            document.getElementById('sys-net-rssi').textContent = '--';
+        }
+        document.getElementById('sys-net-mac').textContent = s.net.mac || '--';
+
+        // 内存
+        document.getElementById('sys-mem-heap-free').textContent = formatSize(s.mem.heap_free / 1024);
+        document.getElementById('sys-mem-heap-total').textContent = formatSize(s.mem.heap_total / 1024);
+        if (s.mem.psram_total > 0) {
+            document.getElementById('psram-table').style.display = '';
+            document.getElementById('sys-mem-psram-free').textContent = formatSize(s.mem.psram_free / 1024);
+            document.getElementById('sys-mem-psram-total').textContent = formatSize(s.mem.psram_total / 1024);
+        } else {
+            document.getElementById('psram-table').style.display = 'none';
+        }
+
+        // Flash & FS
+        document.getElementById('sys-flash-size').textContent = s.flash.size_mb + ' MB';
+        document.getElementById('sys-flash-speed').textContent = s.flash.speed_mhz + ' MHz';
+        document.getElementById('sys-flash-mode').textContent = s.flash.mode;
+        document.getElementById('sys-fs-used').textContent = formatSize(s.fs.used_kb);
+        document.getElementById('sys-fs-total').textContent = formatSize(s.fs.total_kb);
+
+        msg.textContent = '';
+    }).catch(function() {
+        msg.textContent = '加载失败';
+    }).finally(function() {
+        btn.disabled = false;
+    });
+}
+
+// 初次加载
+loadSysinfo();
+</script>
+</div>
