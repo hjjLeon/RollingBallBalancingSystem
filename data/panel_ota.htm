@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <link rel="stylesheet" href="/style.css">
+<script src="/upload.js"></script>
 <div class="panel">
 <h2>固件更新</h2>
 <div class="upload-zone">
@@ -8,6 +9,7 @@
     <button class="btn" onclick="uploadFirmware()">上传固件</button>
     <span id="fw-msg"></span>
 </div>
+<div id="progress-mount"></div>
 <div id="ota-status">
     <span id="ota-msg"></span>
     <button class="btn btn-green" id="reboot-btn" style="display:none" onclick="reboot()">立即重启</button>
@@ -19,34 +21,29 @@
 function uploadFirmware() {
     var input = document.getElementById('fw-input');
     if (!input.files.length) return;
-    var file = input.files[0];
-    if (!file.name.endsWith('.bin')) { alert('请选择 .bin 固件文件'); return; }
+    if (!input.files[0].name.endsWith('.bin')) { alert('请选择 .bin 固件文件'); return; }
 
-    var msg = document.getElementById('fw-msg');
-    msg.textContent = '上传中...';
+    document.getElementById('fw-msg').textContent = '';
+    document.getElementById('ota-status').classList.remove('show');
+    document.getElementById('reboot-btn').style.display = 'none';
 
-    var form = new FormData();
-    form.append('file', file);
-
-    fetch('/api/ota/update', {
-        method: 'POST',
-        body: form
-    }).then(function(r) { return r.json(); }).then(function(j) {
-        var box = document.getElementById('ota-status');
-        var otaMsg = document.getElementById('ota-msg');
-        var btn = document.getElementById('reboot-btn');
-        box.classList.add('show');
-        if (j.ok) {
-            otaMsg.textContent = j.message;
-            btn.style.display = 'inline-block';
-            msg.textContent = '上传完成';
-        } else {
-            otaMsg.textContent = '失败: ' + j.error;
-            btn.style.display = 'none';
-            msg.textContent = '上传失败';
+    startUpload({
+        url: '/api/ota/update',
+        file: input.files[0],
+        mountEl: document.getElementById('progress-mount'),
+        verifyingText: '校验中…(写入 flash、SHA 校验)',
+        onSuccess: function(j) {
+            document.getElementById('fw-msg').textContent = '上传完成';
+            document.getElementById('ota-msg').textContent = j.message;
+            document.getElementById('reboot-btn').style.display = 'inline-block';
+            document.getElementById('ota-status').classList.add('show');
+        },
+        onError: function(e) {
+            document.getElementById('fw-msg').textContent = '上传失败';
+            document.getElementById('ota-msg').textContent = '失败: ' + e.message;
+            document.getElementById('reboot-btn').style.display = 'none';
+            document.getElementById('ota-status').classList.add('show');
         }
-    }).catch(function() {
-        document.getElementById('fw-msg').textContent = '网络错误';
     });
 }
 function reboot() {
