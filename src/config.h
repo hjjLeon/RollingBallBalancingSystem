@@ -82,3 +82,6 @@
 
 // === 固件版本 ===
 #define FW_VERSION "1.0.0"  // 每次发布手动递增
+
+// === 打包 OTA 格式（由 lib/bundle_format 定义） ===
+#include "bundle_format.h"
