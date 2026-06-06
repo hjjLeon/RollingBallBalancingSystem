@@ -186,6 +186,8 @@ function uploadFile() {
 
 取消按钮和重试按钮**都由 `upload.js` 自己渲染并自己绑事件**,调用方无需关心。组件内部保留 `opts` 的引用,重试 = 重新执行 `startUpload(opts)`。
 
+**`ctl` 句柄的生命周期**:`startUpload()` 返回的 `{abort()}` 只对**本次** XHR 有效。一旦本次到达 `success`/`error`/`abort` 终态(无论是用户点取消、服务端返结果、还是用户点了 [重试] 后内部启动了下一次上传),旧的 `ctl.abort()` 调用将变成 no-op。调用方若需要随时取消最新的一次上传,应该信任**组件内置的 [取消] 按钮**,而不是缓存自己拿到的 `ctl`。
+
 ## 6. 内部算法
 
 ### 6.1 速度:1 秒固定时间窗滑动平均
@@ -263,6 +265,7 @@ function maybeRender(t) {
 [success]                       [error]
                 ↑
                 两条转出都受 VERIFY_MIN_MS = 300 ms 保护(见 6.6)
+                注:进入 verifying 是即时的(loaded===total 时立刻切),floor 只作用在 verifying → success/error 这条出边上
 ```
 
 `[verifying]` 阶段不显示速度/ETA — 数据已全部送出,继续显示的"速度"会衰减到 0,反而误导。
@@ -359,7 +362,7 @@ UAT 全部通过为本特性合并门槛。
 | 8 | 上传中切到其它 tab | iframe 切换销毁文档,XHR 自动 abort;切回来面板初态干净 |
 | 9 | OTA 成功后点 [立即重启] | 设备重启;启动后 `/api/sysinfo` 返新 `FW_VERSION` |
 | 10 | 上传期间 `curl /api/status` | 上传期间阻塞(已知 ESP32 WebServer 限制),上传完恢复;非新功能引入的回归 |
-| 11 | OTA 取消后立即再传一个有效固件 | 成功 — 验证风险点 #1 |
+| 11 | OTA 取消后立即再传一个有效固件 | 成功 — 验证风险点 #1。**失败信号**:若 [重试] 区域出现错误文本 `OTA初始化失败` 或类似服务端 500,即视为风险 #1 实际发生 → 必须在 `web_api.cpp` 的 `UPLOAD_FILE_START` 之前补一行 `Update.abort();` 并重测。 |
 | 12 | 文件管理上传 `a.txt` → 取消 → 上传 `b.txt` | `b.txt` 上传成功;`a.txt` 半文件残留可见(接受,文档中已说明) |
 
 ### 10.3 验证 `upload.js` 体积
