@@ -81,4 +81,4 @@
 #define API_PATH_MAX 128
 
 // === 固件版本 ===
-#define FW_VERSION "1.0.0"  // 每次发布手动递增
+#define FW_VERSION "1.1.0"  // 每次发布手动递增
