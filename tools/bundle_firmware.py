@@ -138,18 +138,20 @@ def run_pio_buildfs(project_dir: str, env_name: str = "esp32cam") -> str:
 
 def run_pio_hook(target, source, env) -> None:
     """PlatformIO post hook 入口。被 platformio.ini 的 extra_scripts 调用。
-    SCons AddPostAction 回调签名固定为 (target, source, env)。"""
+    SCons AddPostAction 回调签名固定为 (target, source, env)。
+
+    这里是被 Command builder 调用的 action, 由 SCons 在 $BUILD_DIR/firmware.bin
+    构建之后调度。hook 触发时 firmware.bin 已经存在, 直接打包。"""
     project_dir = env["PROJECT_DIR"]
     env_name = env["PIOENV"]
 
     firmware_path = os.path.join(project_dir, ".pio", "build", env_name, "firmware.bin")
     output_path = os.path.join(project_dir, ".pio", "build", env_name, "firmware_bundled.bin")
 
-    if not os.path.isfile(firmware_path):
-        raise RuntimeError(f"firmware.bin 未生成: {firmware_path}")
+    if not os.path.isfile(firmware_path) or os.path.getsize(firmware_path) == 0:
+        raise RuntimeError(f"firmware.bin 不存在或为空: {firmware_path}")
 
     littlefs_path = run_pio_buildfs(project_dir, env_name)
-
     size = make_bundle(firmware_path, littlefs_path, output_path)
     # 避免 PIO 终端用 GBK 编码时, emoji 触发 UnicodeEncodeError;
     # 此处用 ASCII-safe 标记, PIO 终端仍能正常显示。
@@ -158,44 +160,51 @@ def run_pio_hook(target, source, env) -> None:
 
 # PIO SCons hook 注册: 顶层导入即执行
 # extra_scripts = post:tools/xxx.py 会让 SCons 在构建后 import 本模块,
-# 此时 Import("env") 一定可用。我们用 env.AddPostAction 注册回调。
-# 顶层 Import 在 CLI 模式下不可用, 用 try/except 守卫确保 CLI 模式可独立运行。
+# 此时 Import("env") 一定可用。我们注册一个 AlwaysBuild 的 Command builder,
+# 它以 $BUILD_DIR/firmware.bin 为 source, 确保:
+#   1. 在 SCons 调度图中, 我们的 builder 在 firmware.bin 构建 *之后* 才执行,
+#      不会遇到 "firmware.bin 未生成"。
+#   2. AlwaysBuild 让 builder 永远被视为 dirty, 即便 firmware.bin 内容没变
+#      (命中 SCons 缓存), 也会重新执行, 满足"每次 pio run 都重打
+#      firmware_bundled.bin"的需求。
+#   3. 不需要任何轮询/线程/死锁魔法, 是 SCons 原生依赖图机制。
 #
-# 历史踩坑:
+# 历史踩坑 (都失败过):
 #   1. env.AddPostAction("buildprog", ...) — buildprog 命中 SCons 缓存时
-#      post action 会被跳过, 不能保证每次 `pio run` 都重新打包。
-#   2. env.AddPostAction("checkprogsize", ...) — checkprogsize 在 SCons 构建
-#      顺序里先于 firmware.bin 生成 (link → checkprogsize → esptool 写 bin),
-#      hook 触发时 firmware.bin 还不存在, 会抛 "firmware.bin 未生成"。
-#   3. env.AddPostAction($BUILD_DIR/firmware.bin, ...) — SCons 把文件目标视为
-#      "up-to-date" 时也会跳过 post action, 所以"源码未变化"的二次 pio run
-#      不会再触发打包, 不满足"每次都重打 firmware_bundled.bin"的需求。
-#
-# 最终方案: 仿照 PIO 自带 `checkprogsize` 的写法 — 注册一个
-# AlwaysBuild(Alias("bundle_firmware", program, action))。其中:
-#   - source 设为 program (即 firmware.elf/.bin) — 保证 bundle action 在
-#     esptool 写出 firmware.bin *之后* 才调度, 不会遇到 "firmware.bin 未生成"。
-#   - AlwaysBuild 让 alias 永远被视为 dirty — 即便 program 没变, 也会执行
-#     我们的打包 action, 满足"每次 pio run 都重打 firmware_bundled.bin"。
-#   - 通过 env.Depends 把 "upload" / "size" / "program" 等用户会跑的目标也
-#     依赖到 bundle, 让 pio run 默认就会调度它。
+#      post action 会被跳过。
+#   2. env.AddPostAction("checkprogsize", ...) — checkprogsize 在 esptool
+#      写 firmware.bin 之前调度, 且 SCons 调度是阻塞的, 同步轮询 firmware.bin
+#      会死锁 (30s 超时后 build 中止, .bin 仍未生成)。
+#   3. env.AlwaysBuild(Alias("bundle_firmware", PIOMAINPROG, ...)) — PIOMAINPROG
+#      是 .elf 父节点, alias 调度在 esptool 转 .bin 之前, 同样拿不到 .bin。
+#   4. env.AddPostAction($BUILD_DIR/firmware.bin, ...) — 文件级 post action
+#      在文件内容未变 (SCons 缓存命中) 时会被跳过, 二次 pio run 不重打。
 try:
     Import("env")  # noqa: F821 — PlatformIO 注入
-    from SCons.Script import AlwaysBuild  # pylint: disable=import-error
+    from SCons.Script import Command, AlwaysBuild  # pylint: disable=import-error
 
-    _program = env["PIOMAINPROG"]  # firmware.elf/.bin 父节点
-    _alias = env.Alias("bundle_firmware", _program, run_pio_hook)
-    AlwaysBuild(_alias)
+    _project_dir = env["PROJECT_DIR"]
+    _env_name = env["PIOENV"]
+    _build_dir = env["BUILD_DIR"]
+    _firmware_bin = os.path.join(_build_dir, "firmware.bin")
+    _output_path = os.path.join(_build_dir, "firmware_bundled.bin")
+    _target_stamp = _output_path + ".stamp"
 
-    # 让 pio run 默认的 buildprog/program 链也能拖上 bundle (这样不需要
-    # 用户显式跑 -t bundle_firmware, 普通 `pio run` 就会执行)。
-    for _t in ("buildprog", "program", "size", "upload", "uploadfs"):
-        if _t in env.Default().sources[0].name if hasattr(env.Default(), "sources") else False:
-            pass
-        try:
-            env.Depends(_t, _alias)
-        except Exception:
-            pass
+    # Command builder: source = firmware.bin, target = stamp 文件,
+    # action = run_pio_hook。SCons 调度保证 action 在 source 构建之后执行;
+    # AlwaysBuild 保证每次 build 都会触发 (不依赖 SCons 内容缓存判断)。
+    _bundle_node = env.Command(
+        target=_target_stamp,
+        source=_firmware_bin,
+        action=env.VerboseAction(run_pio_hook, "Bundling firmware + littlefs"),
+    )
+    AlwaysBuild(_bundle_node)
+
+    # 把 bundle 节点加入 Default, 这样 `pio run` 默认目标集 [buildprog,
+    # checkprogsize] 会通过 SCons 依赖图自动把它拉进来执行。
+    # 不修改 buildprog / checkprogsize 本身的依赖, 只在 Default 列表里追加。
+    from SCons.Script import Default  # pylint: disable=import-error
+    Default(_bundle_node)
 except NameError:
     # CLI 模式: Import 未定义, 跳过 PIO hook 注册; 由下方 if __name__ 分支接管
     pass
