@@ -1,3 +1,9 @@
+#ifdef PIO_UNIT_TESTING
+// Native test mode: provide a stub so the src library compiles
+// The actual main() is in each test file
+void setup() {}
+void loop() {}
+#else
 #include <Arduino.h>
 
 #define STATUS_LED 33  // 板载红色 LED
@@ -16,3 +22,4 @@ void loop() {
     delay(500);
     Serial.println("tick");
 }
+#endif
