@@ -241,14 +241,14 @@ static size_t make_valid_bundle(uint8_t* out, size_t cap) {
     // 计算 CRC
     uint8_t* payload = out + sizeof(h);
     uint32_t crc = bundle_crc32(payload, 8 + 4);
-    memcpy(out + 20, &crc, 4);  // crc32 字段在头内偏移 20
+    memcpy(out + 24, &crc, 4);  // crc32 字段在头内偏移 24
     return sizeof(h) + 8 + 4;
 }
 
 void test_parse_valid(void) {
     uint8_t buf[64];
     size_t n = make_valid_bundle(buf, sizeof(buf));
-    TEST_ASSERT_EQUAL_size_t(36, n);
+    TEST_ASSERT_EQUAL_size_t(40, n);  // 28 头 + 8 fw + 4 fs
 
     bundle_info_t info;
     TEST_ASSERT_EQUAL_INT(1, bundle_parse(buf, n, &info));
