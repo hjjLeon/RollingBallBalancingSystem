@@ -5,21 +5,33 @@ void setup() {}
 void loop() {}
 #else
 #include <Arduino.h>
-
-#define STATUS_LED 33  // 板载红色 LED
+#include "servo_driver.h"
+#include "config.h"
 
 void setup() {
     Serial.begin(115200);
-    pinMode(STATUS_LED, OUTPUT);
     delay(1000);
-    Serial.println("hello from esp32-cam");
+    Serial.println("M2: servo driver test");
+
+    servo_driver_init();
+    Serial.println("servos initialized to neutral (90 deg)");
 }
 
 void loop() {
-    digitalWrite(STATUS_LED, HIGH);
-    delay(500);
-    digitalWrite(STATUS_LED, LOW);
-    delay(500);
-    Serial.println("tick");
+    // 慢扫三个舵机：90° → 100° → 80° → 90°（每个 1s）
+    double angles[3] = {GEOM_THETA0, GEOM_THETA0, GEOM_THETA0};
+    servo_driver_set_angles(angles);
+    Serial.println("90 90 90");
+    delay(1000);
+
+    angles[0] = 100; angles[1] = 100; angles[2] = 100;
+    servo_driver_set_angles(angles);
+    Serial.println("100 100 100");
+    delay(1000);
+
+    angles[0] = 80; angles[1] = 80; angles[2] = 80;
+    servo_driver_set_angles(angles);
+    Serial.println("80 80 80");
+    delay(1000);
 }
 #endif
