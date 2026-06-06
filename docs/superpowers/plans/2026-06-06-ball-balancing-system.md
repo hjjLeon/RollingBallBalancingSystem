@@ -1161,7 +1161,52 @@ int main(int argc, char **argv) {
 }
 ```
 
-- [ ] **Step 6：写正运动学 + 闭环往返测试（确保 IK 公式与几何一致）**
+- [ ] **Step 3：跑测试 — 验证失败**
+
+Run: `cd "D:/Project/esp32/RollingBallBalancingSystem" && pio test -e native`
+Expected: FAIL — `undefined reference to control_inverse_kinematics`
+
+- [ ] **Step 4：实现 control.cpp**
+
+`src/control.cpp`:
+```cpp
+#include "control.h"
+#include <cmath>
+#include "config.h"
+
+void control_inverse_kinematics(double alpha_x, double alpha_y, double angles_deg[3]) {
+    // 见 spec §9
+    const double R = GEOM_R_PLATE;
+    const double r = GEOM_R_ARM;
+    const double theta0 = GEOM_THETA0;
+
+    double dh[3];
+    dh[0] =  R * alpha_x;
+    dh[1] = -R/2 * alpha_x + (std::sqrt(3.0)/2) * R * alpha_y;
+    dh[2] = -R/2 * alpha_x - (std::sqrt(3.0)/2) * R * alpha_y;
+
+    for (int i = 0; i < 3; i++) {
+        double arg = dh[i] / r;
+        if (arg > 1.0) arg = 1.0;   // 饱和
+        if (arg < -1.0) arg = -1.0;
+        angles_deg[i] = theta0 + std::asin(arg) * 180.0 / M_PI;
+    }
+}
+```
+
+- [ ] **Step 5：跑测试 — 验证通过**
+
+Run: `pio test -e native`
+Expected: 3 个 IK 测试全 PASS。
+
+- [ ] **Step 6：IK commit**
+
+```bash
+git add src/control.h src/control.cpp test/test_ik/test_ik.cpp
+git commit -m "M4: inverse kinematics (alpha_x, alpha_y) -> 3 servo angles, unit tested"
+```
+
+- [ ] **Step 7：写正运动学 + 闭环往返测试（确保 IK 公式与几何一致）**
 
 扩展 `src/control.h` — 加正运动学声明：
 ```cpp
@@ -1223,12 +1268,12 @@ int main(int argc, char **argv) {
 }
 ```
 
-- [ ] **Step 7：跑所有 PC 测试**
+- [ ] **Step 8：跑所有 PC 测试**
 
 Run: `pio test -e native`
 Expected: IK 3 个 + FK 2 个 + PID 4 个 + 舵机 3 个 + smoke 1 个 + 视觉合成 3 个 = **14 个测试全 PASS**。
 
-- [ ] **Step 8：commit**
+- [ ] **Step 9：commit**
 
 ```bash
 git add src/control.h src/control.cpp test/test_forward_kine/test_forward_kine.cpp
@@ -1451,6 +1496,8 @@ git commit -m "M4: open-loop tilt test (4 commands, verify with physical level)"
 - Modify: `src/tasks.cpp`
 - Create: `src/state.h`
 - Create: `src/state.cpp`
+- Create: `src/debug.h`
+- Create: `src/debug.cpp`
 
 - [ ] **Step 1：写 state.h**
 
@@ -1501,21 +1548,26 @@ const char* state_name(SystemState s) {
 }
 ```
 
-- [ ] **Step 3：改 tasks.cpp — 接入 vision + control + servo**
+- [ ] **Step 3：写 debug.h**
 
-`src/tasks.cpp`:
+`src/debug.h`:
 ```cpp
-#include "tasks.h"
-#include "camera.h"
-#include "vision.h"
-#include "control.h"
-#include "servo_driver.h"
+#pragma once
 #include "state.h"
-#include "config.h"
 
-SemaphoreHandle_t sem_frame_ready = nullptr;
+StateSnapshot snapshot_get();
+void snapshot_set(const StateSnapshot& s);
+```
 
-// 共享状态（debug 任务读）
+- [ ] **Step 4：写 debug.cpp**
+
+`src/debug.cpp`:
+```cpp
+#include "debug.h"
+#include <Arduino.h>
+#include <FreeRTOS.h>
+
+// 共享状态：control 任务写、debug 任务读
 static StateSnapshot snapshot = {};
 static portMUX_TYPE snapshot_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -1526,6 +1578,28 @@ StateSnapshot snapshot_get() {
     taskEXIT_CRITICAL(&snapshot_mux);
     return s;
 }
+
+void snapshot_set(const StateSnapshot& s) {
+    taskENTER_CRITICAL(&snapshot_mux);
+    snapshot = s;
+    taskEXIT_CRITICAL(&snapshot_mux);
+}
+```
+
+- [ ] **Step 5：改 tasks.cpp — 接入 vision + control + servo（用 debug.h 的 snapshot）**
+
+`src/tasks.cpp`:
+```cpp
+#include "tasks.h"
+#include "camera.h"
+#include "vision.h"
+#include "control.h"
+#include "servo_driver.h"
+#include "state.h"
+#include "debug.h"
+#include "config.h"
+
+SemaphoreHandle_t sem_frame_ready = nullptr;
 
 void task_camera_entry(void* arg) {
     (void)arg;
@@ -1569,15 +1643,15 @@ void task_control_entry(void* arg) {
             control_inverse_kinematics(ax, ay, angles);
             servo_driver_set_angles(angles);
 
-            taskENTER_CRITICAL(&snapshot_mux);
-            snapshot.state = found ? SystemState::BALANCE : SystemState::NO_BALL;
-            snapshot.x_norm = pos.x_norm;
-            snapshot.y_norm = pos.y_norm;
-            snapshot.alpha_x = ax;
-            snapshot.alpha_y = ay;
-            for (int i = 0; i < 3; i++) snapshot.angles_deg[i] = angles[i];
-            snapshot.timestamp_ms = millis();
-            taskEXIT_CRITICAL(&snapshot_mux);
+            StateSnapshot snap = {};
+            snap.state = found ? SystemState::BALANCE : SystemState::NO_BALL;
+            snap.x_norm = pos.x_norm;
+            snap.y_norm = pos.y_norm;
+            snap.alpha_x = ax;
+            snap.alpha_y = ay;
+            for (int i = 0; i < 3; i++) snap.angles_deg[i] = angles[i];
+            snap.timestamp_ms = millis();
+            snapshot_set(snap);
         }
     }
 }
@@ -1593,19 +1667,19 @@ void task_debug_entry(void* arg) {
 }
 ```
 
-- [ ] **Step 4：在 main.cpp 创建 control 任务**
+- [ ] **Step 6：在 main.cpp 创建 control 任务**
 
 编辑 `src/main.cpp` — setup() 末尾加：
 ```cpp
     xTaskCreate(task_control_entry, "ctl", TASK_STACK_CONTROL, nullptr, TASK_PRIO_CONTROL, nullptr);
 ```
 
-- [ ] **Step 5：编译 + 烧录**
+- [ ] **Step 7：编译 + 烧录**
 
 Run: `pio run -e esp32cam -t upload`
 Expected: 烧录成功。
 
-- [ ] **Step 6：commit**
+- [ ] **Step 8：commit**
 
 ```bash
 git add src/state.h src/state.cpp src/tasks.cpp src/main.cpp
@@ -1617,106 +1691,12 @@ git commit -m "M5: closed-loop control — vision -> PID -> IK -> servo wired in
 ## Task 5.2：串口 debug 任务
 
 **Files:**
-- Create: `src/debug.h`
-- Create: `src/debug.cpp`
 - Modify: `src/tasks.cpp`
+- Modify: `src/main.cpp`
 
-- [ ] **Step 1：写 debug.h**
+> 注：debug.h 和 debug.cpp 已在 Task 5.1 创建（被 control 任务用），这里只接 debug 任务。
 
-`src/debug.h`:
-```cpp
-#pragma once
-#include "state.h"
-
-// snapshot 模块对外接口
-StateSnapshot snapshot_get();
-void snapshot_set(const StateSnapshot& s);
-```
-
-- [ ] **Step 2：写 debug.cpp**
-
-`src/debug.cpp`:
-```cpp
-#include "debug.h"
-#include <Arduino.h>
-#include <FreeRTOS.h>
-
-// 共享状态：control 任务写、debug 任务读
-static StateSnapshot snapshot = {};
-static portMUX_TYPE snapshot_mux = portMUX_INITIALIZER_UNLOCKED;
-
-StateSnapshot snapshot_get() {
-    StateSnapshot s;
-    taskENTER_CRITICAL(&snapshot_mux);
-    s = snapshot;
-    taskEXIT_CRITICAL(&snapshot_mux);
-    return s;
-}
-
-void snapshot_set(const StateSnapshot& s) {
-    taskENTER_CRITICAL(&snapshot_mux);
-    snapshot = s;
-    taskEXIT_CRITICAL(&snapshot_mux);
-}
-```
-
-- [ ] **Step 2.5：改 tasks.cpp — 移除 local snapshot 存储，加 #include "debug.h"**
-
-编辑 `src/tasks.cpp` — 把文件开头的：
-```cpp
-#include "tasks.h"
-#include "camera.h"
-#include "vision.h"
-#include "control.h"
-#include "servo_driver.h"
-#include "state.h"
-#include "config.h"
-
-SemaphoreHandle_t sem_frame_ready = nullptr;
-
-// 共享状态（debug 任务读）
-static StateSnapshot snapshot = {};
-static portMUX_TYPE snapshot_mux = portMUX_INITIALIZER_UNLOCKED;
-
-StateSnapshot snapshot_get() {
-    StateSnapshot s;
-    taskENTER_CRITICAL(&snapshot_mux);
-    s = snapshot;
-    taskEXIT_CRITICAL(&snapshot_mux);
-    return s;
-}
-```
-
-替换为：
-```cpp
-#include "tasks.h"
-#include "camera.h"
-#include "vision.h"
-#include "control.h"
-#include "servo_driver.h"
-#include "state.h"
-#include "debug.h"
-#include "config.h"
-
-SemaphoreHandle_t sem_frame_ready = nullptr;
-```
-
-然后把 `task_control_entry` 里的 `taskENTER_CRITICAL...snapshot...taskEXIT_CRITICAL` 整段替换为：
-```cpp
-            StateSnapshot snap = {};
-            snap.state = found ? SystemState::BALANCE : SystemState::NO_BALL;
-            snap.x_norm = pos.x_norm;
-            snap.y_norm = pos.y_norm;
-            snap.alpha_x = ax;
-            snap.alpha_y = ay;
-            for (int i = 0; i < 3; i++) snap.angles_deg[i] = angles[i];
-            snap.timestamp_ms = millis();
-            snapshot_set(snap);
-```
-
-同样在 Task 7.2 的最终 tasks.cpp 里把所有 `taskENTER_CRITICAL(&snapshot_mux)...taskEXIT_CRITICAL` 块替换为 `snapshot_set(snap)`。
-
-- [ ] **Step 3：改 tasks.cpp — 实现 debug 任务**
+- [ ] **Step 1：改 tasks.cpp — 实现 debug 任务**
 
 编辑 `src/tasks.cpp` — 替换 task_debug_entry：
 ```cpp
@@ -1735,14 +1715,14 @@ void task_debug_entry(void* arg) {
 }
 ```
 
-- [ ] **Step 4：在 main.cpp 创建 debug 任务**
+- [ ] **Step 2：在 main.cpp 创建 debug 任务**
 
 编辑 `src/main.cpp` — 加：
 ```cpp
     xTaskCreate(task_debug_entry, "dbg", TASK_STACK_DEBUG, nullptr, TASK_PRIO_DEBUG, nullptr);
 ```
 
-- [ ] **Step 5：编译 + 烧录 + 串口监视**
+- [ ] **Step 3：编译 + 烧录 + 串口监视**
 
 Run: `pio run -e esp32cam -t upload && pio device monitor -p COM5`
 Expected: 看到 5Hz 的状态帧输出。
@@ -2164,15 +2144,15 @@ void task_control_entry(void* arg) {
         }
         servo_driver_set_angles(angles);
 
-        taskENTER_CRITICAL(&snapshot_mux);
-        snapshot.state = state;
-        snapshot.x_norm = pos_use.x_norm;
-        snapshot.y_norm = pos_use.y_norm;
-        snapshot.alpha_x = ax;
-        snapshot.alpha_y = ay;
-        for (int i = 0; i < 3; i++) snapshot.angles_deg[i] = angles[i];
-        snapshot.timestamp_ms = millis();
-        taskEXIT_CRITICAL(&snapshot_mux);
+        StateSnapshot snap = {};
+        snap.state = state;
+        snap.x_norm = pos_use.x_norm;
+        snap.y_norm = pos_use.y_norm;
+        snap.alpha_x = ax;
+        snap.alpha_y = ay;
+        for (int i = 0; i < 3; i++) snap.angles_deg[i] = angles[i];
+        snap.timestamp_ms = millis();
+        snapshot_set(snap);
     }
 }
 ```
