@@ -267,7 +267,6 @@ static uint32_t g_payload_written = 0;     // 已写入 Update 引擎的字节�
 static uint32_t g_fw_size = 0;             // 打包时固件块大小
 static uint32_t g_fs_size = 0;             // 打包时 littlefs 块大小
 static const esp_partition_t* g_fs_part = nullptr;
-static uint32_t g_fs_offset_in_part = 0;   // 在 littlefs 分区内的写入偏移
 
 static void ota_reset_state() {
     g_is_bundle = false;
@@ -276,7 +275,6 @@ static void ota_reset_state() {
     g_fw_size = 0;
     g_fs_size = 0;
     g_fs_part = nullptr;
-    g_fs_offset_in_part = 0;
     memset(g_hdr_buf, 0, sizeof(g_hdr_buf));
 }
 
@@ -357,6 +355,9 @@ static void handle_api_ota_update(WebServer& server) {
 
     // 阶段 2: 主体写入 (剩余字节)
     if (consumed < len) {
+        // Update.write() / esp_partition_write() 都要求 non-const 指针。
+        // 这里 const_cast 是安全的: buf 来自 WebServer upload 的内部 scratch
+        // RAM (upload.buf), 不会被这些 API 改动语义, 我们也只读不写。
         uint8_t* p = (uint8_t*)buf + consumed;
         size_t remaining = len - consumed;
 
