@@ -62,6 +62,63 @@
 
         function setState(s) { rootEl.setAttribute('data-state', s); }
 
+        // ---- 进度算法状态 ----
+        var samples = [];              // [{t, loaded}, ...] 1s 滑窗
+        var etaSmoothed = null;        // EMA 平滑后的 ETA
+        var lastRenderTs = 0;
+        var lastSnapshot = { loaded: 0, total: 0, speed: 0, eta: null };
+
+        function onProgress(e) {
+            if (!e.lengthComputable) {
+                // 退化:走不确定进度条;Task 5 实现完整退化路径
+                lastSnapshot = { loaded: e.loaded || 0, total: 0, speed: 0, eta: null };
+                maybeRender(performance.now());
+                return;
+            }
+            var t = performance.now();
+            samples.push({ t: t, loaded: e.loaded });
+            while (samples.length > 1 && (t - samples[0].t) > WINDOW_MS) samples.shift();
+
+            var speed = 0;
+            if (samples.length >= 2) {
+                var first = samples[0], last = samples[samples.length - 1];
+                var dt = (last.t - first.t) / 1000;
+                if (dt > 0) speed = (last.loaded - first.loaded) / dt;
+            }
+
+            var eta = computeEta(e.total - e.loaded, speed);
+            lastSnapshot = { loaded: e.loaded, total: e.total, speed: speed, eta: eta };
+            maybeRender(t);
+        }
+
+        function computeEta(remaining, speed) {
+            if (!speed || speed <= 0) return null;
+            var raw = remaining / speed;
+            etaSmoothed = (etaSmoothed === null) ? raw : (0.3 * raw + 0.7 * etaSmoothed);
+            return Math.max(0, Math.round(etaSmoothed));
+        }
+
+        function maybeRender(t) {
+            if (t - lastRenderTs < RENDER_MS) return;
+            lastRenderTs = t;
+            render();
+        }
+
+        function render() {
+            var s = lastSnapshot;
+            var pct = s.total > 0 ? Math.min(99, Math.floor(s.loaded / s.total * 100)) : 0;
+            fillEl.style.width = pct + '%';
+            pctEl.textContent = pct + '%';
+            if (s.total > 0) {
+                statsEl.textContent =
+                    fmtBytes(s.loaded) + ' / ' + fmtBytes(s.total) +
+                    '  ·  ' + fmtSpeed(s.speed) +
+                    '  ·  ' + fmtEta(s.eta);
+            } else {
+                statsEl.textContent = fmtBytes(s.loaded) + '  ·  —  ·  —';
+            }
+        }
+
         // 构建 FormData
         var form = new FormData();
         form.append(opts.field || 'file', opts.file);
@@ -69,6 +126,7 @@
         // 启动 XHR
         var xhr = new XMLHttpRequest();
         xhr.open('POST', opts.url);
+        xhr.upload.onprogress = onProgress;
 
         xhr.onload = function () {
             finalize(parseResponse(xhr));
