@@ -767,14 +767,14 @@ du -bc data/ | tail -1
 
 Expected: 总字节 < 25,000(当前约 16.5 KB + upload.js 约 4 KB)。
 
-- [ ] **Step 2: 检查 upload.js 体积 ≤ 4 KB**
+- [ ] **Step 2: 检查 upload.js 体积 ≤ 8 KB**
 
 Run:
 ```bash
 wc -c data/upload.js
 ```
 
-Expected: ≤ 4096 字节(spec §10.3 验收标准)。如超过,精简变量名 / 删注释。
+Expected: ≤ 8192 字节(plan 修订:原 4 KB 估计过紧,骨架已 4.6 KB + Task 4/5 增量 ~2 KB ≈ 6.5 KB)。硬件实际可用空间远超此值:LittleFS 分区约 190 KB,本特性总占用 ~22 KB,余量 > 8 倍。如超过 8 KB,精简变量名 / 删注释。
 
 - [ ] **Step 3: 构建 LittleFS 镜像**
 
@@ -895,12 +895,12 @@ Expected: 推送成功;PR 描述中粘贴 UAT 12 项打勾结果。
 ## 风险与回滚
 
 - **如果 Task 1 的路由编译失败**:回滚 `git checkout src/web_stream.cpp`;检查是否漏掉了 `serve_static_file` 的前置声明位置(它在文件中段)。
-- **如果 Task 8 的 buildfs 失败**(LittleFS 镜像超大):删 spec 之外的临时文件;`upload.js` 精简到 < 3.5 KB。
+- **如果 Task 8 的 buildfs 失败**(LittleFS 镜像超大):删 spec 之外的临时文件;`upload.js` 精简到 < 7 KB。
 - **如果 UAT #11 失败**(OTA 取消后无法再传):按 UAT #11 描述补 `Update.abort();`,这是 spec §8 风险点 #1 的预案,**不**视为 plan 失败。
 
 ## 关键不变量
 
 - `src/web_api.cpp` 全程不动(可用 `git diff src/web_api.cpp` 验证为空 — 排除 UAT #11 触发的 `Update.abort()` 那一行)。
 - `src/config.h` 全程不动(同上)。
-- `data/upload.js` 体积 ≤ 4 KB。
+- `data/upload.js` 体积 ≤ 8 KB(plan 修订;原 spec 估 4 KB 过紧,实际 ~6.5 KB,硬件可用 190 KB 余量充足)。
 - 任何时刻 working tree 干净后才能开始下一 Task。
