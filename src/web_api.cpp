@@ -254,29 +254,33 @@ static void handle_api_fs_delete(WebServer& server) {
 }
 
 // --- OTA 上传 API ---
+static bool g_ota_ok = false;
+static String g_ota_msg;
+
 static void handle_api_ota_update(WebServer& server) {
     HTTPUpload& upload = server.upload();
 
     if (upload.status == UPLOAD_FILE_START) {
-        if (upload.totalSize > OTA_MAX_FW_SIZE) {
-            server.send(400, "application/json", "{\"ok\":false,\"error\":\"固件过大\"}");
-            return;
-        }
-        if (!Update.begin(upload.totalSize)) {
-            server.send(500, "application/json", "{\"ok\":false,\"error\":\"OTA初始化失败\"}");
+        g_ota_ok = false;
+        g_ota_msg = "";
+        // 注：multipart 上传时 upload.totalSize 为 0，无法用于大小判断或 Update.begin()
+        // 使用 UPDATE_SIZE_UNKNOWN 让 OTA 引擎以分区大小为上限
+        if (!Update.begin()) {
+            g_ota_msg = "OTA初始化失败";
             return;
         }
     } else if (upload.status == UPLOAD_FILE_WRITE) {
         if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-            server.send(500, "application/json", "{\"ok\":false,\"error\":\"写入失败\"}");
+            g_ota_msg = "写入失败";
             return;
         }
     } else if (upload.status == UPLOAD_FILE_END) {
         if (!Update.end(true)) {
-            server.send(400, "application/json", "{\"ok\":false,\"error\":\"校验失败\"}");
+            g_ota_msg = "校验失败";
             return;
         }
-        server.send(200, "application/json", "{\"ok\":true,\"message\":\"固件已就绪，等待重启\"}");
+        g_ota_ok = true;
+        g_ota_msg = "固件已就绪，等待重启";
     }
 }
 
@@ -307,7 +311,11 @@ void web_api_register(WebServer& server) {
         handle_api_fs_delete(server);
     });
     server.on("/api/ota/update", HTTP_POST, [&server]() {
-        server.send(200, "application/json", "{\"ok\":true}");
+        if (g_ota_ok) {
+            server.send(200, "application/json", "{\"ok\":true,\"message\":\"" + g_ota_msg + "\"}");
+        } else {
+            server.send(500, "application/json", "{\"ok\":false,\"error\":\"" + g_ota_msg + "\"}");
+        }
     }, [&server]() {
         handle_api_ota_update(server);
     });
