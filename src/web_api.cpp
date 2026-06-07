@@ -103,6 +103,25 @@ static void collect_sysinfo(JsonDocument& doc) {
     doc["version"] = FW_VERSION;
     doc["built"] = __DATE__ " " __TIME__;
 
+    // 前端版本: 从 LittleFS 上的 /version.json 读, 字段为 { "version": "1.1.2-20260607-140000" }
+    // bundle_firmware.py 在每次构建时自动注入构建时间戳, 方便用户
+    // 验证前端是否真的跟着新固件 OTA 升级了 (而不是旧的)。
+    if (fs_exists("/version.json")) {
+        String v = fs_read("/version.json");
+        if (v.length() > 0) {
+            // 用 ArduinoJson 解析
+            StaticJsonDocument<128> vdoc;
+            if (deserializeJson(vdoc, v) == DeserializationError::Ok) {
+                if (vdoc["version"].is<const char*>()) {
+                    doc["web_version"] = vdoc["version"].as<const char*>();
+                }
+            }
+        }
+    }
+    if (!doc["web_version"].is<const char*>()) {
+        doc["web_version"] = nullptr;  // JSON null — version.json 不存在
+    }
+
     // CPU
     esp_chip_info_t chip;
     esp_chip_info(&chip);

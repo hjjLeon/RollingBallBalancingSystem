@@ -10,6 +10,7 @@ firmware_bundled.bin, 供 Web OTA 单文件升级使用。
 包头格式详见 docs/superpowers/specs/2026-06-07-firmware-bundle-ota-design.md §4
 """
 import argparse
+import json
 import os
 import shutil
 import struct
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
+from datetime import datetime
 
 # 让 emoji 输出在 Windows GBK 终端也能正确打印 (不破坏 PIO 的 stdout 重定向)
 try:
@@ -263,6 +265,93 @@ def _resolve_fs_size(project_dir: str, env_name: str) -> int:
     return _LITTLEFS_DEFAULT_SIZE
 
 
+def _stamp_web_version(project_dir: str) -> str:
+    """读取 data/version.json, 在 version 字段后追加 "YYYYMMDD-HHMMSS" 时间戳。
+    返回临时文件路径 (在 data 目录外, 避免污染 mklittlefs 的 -c 输入)。
+
+    设计:
+      - data/version.json 是用户手动维护的源 (含 "version": "X.Y.Z")
+      - 每次 build 注入构建时间戳: "X.Y.Z-20260607-140000", 方便验证
+        前端是否真的跟着新固件 OTA 升级了
+      - 用 git show 拿 last-modified 不靠谱 (git 可能没装 / data/ 不在仓库)
+    """
+    data_dir = os.path.join(project_dir, "data")
+    src = os.path.join(data_dir, "version.json")
+    if not os.path.isfile(src):
+        # 没有源文件: 静默跳过, 不阻断 build
+        return None
+    try:
+        with open(src, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"[bundle] WARN: 无法解析 data/version.json ({e}); 跳过时间戳注入", file=sys.stderr)
+        return None
+    base_version = meta.get("version", "0.0.0")
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamped = {**meta, "version": f"{base_version}-{timestamp}", "built": timestamp}
+
+    # 写到 data/ 外的临时位置, 然后 mklittlefs 跑完拷贝进镜像;
+    # 实际更简单: 直接覆盖 data/version.json 一次, mklittlefs 完后再恢复。
+    # 但覆盖会污染源 (如果中途 mklittlefs 失败)。用 tempfile 更安全。
+    fd, tmp = tempfile.mkstemp(prefix="version_", suffix=".json", text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(stamped, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        return tmp
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _inject_version_into_data(project_dir: str) -> tuple:
+    """把带时间戳的 version.json 复制到 data/version.json (覆盖原文件)。
+    返回 (原文件内容 str, 原始 mtime)。出错返回 (None, None)。
+
+    调用方负责在 mklittlefs 跑完后用 restore_version_file 恢复。
+    """
+    data_dir = os.path.join(project_dir, "data")
+    src = os.path.join(data_dir, "version.json")
+    if not os.path.isfile(src):
+        return (None, None)
+    try:
+        with open(src, "r", encoding="utf-8") as f:
+            original = f.read()
+    except OSError:
+        return (None, None)
+
+    base = None
+    try:
+        base = json.loads(original).get("version", "0.0.0")
+    except ValueError:
+        base = "0.0.0"
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamped = {"version": f"{base}-{timestamp}", "built": timestamp}
+
+    # 原子写入 (写到 .tmp 然后 rename, 防 mklittlefs 读到半文件)
+    tmp = src + ".stamped.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(stamped, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, src)
+    print(f"[bundle] web version: {stamped['version']}")
+    return (original, src)
+
+
+def _restore_version_file(original_content, path):
+    """把 version.json 恢复到原始内容。"""
+    if original_content is None or path is None:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(original_content)
+    except OSError as e:
+        print(f"[bundle] WARN: 恢复 data/version.json 失败: {e}", file=sys.stderr)
+
+
 def build_littlefs(project_dir: str, env_name: str = "esp32cam") -> str:
     """直接调用 mklittlefs 生成 littlefs.bin, 不依赖 `pio run -t buildfs`。
 
@@ -283,6 +372,9 @@ def build_littlefs(project_dir: str, env_name: str = "esp32cam") -> str:
         raise RuntimeError(f"data 目录不存在: {data_dir}")
     fs_size = _resolve_fs_size(project_dir, env_name)
 
+    # 注入时间戳到 version.json (mklittlefs 之前), 跑完恢复
+    original_ver, ver_path = _inject_version_into_data(project_dir)
+
     print(
         f"[bundle] running: {mklittlefs} -c {data_dir} "
         f"-s {fs_size} -p {_LITTLEFS_PAGE_SIZE} -b {_LITTLEFS_BLOCK_SIZE} "
@@ -302,6 +394,9 @@ def build_littlefs(project_dir: str, env_name: str = "esp32cam") -> str:
         ],
         capture_output=True,
     )
+    # 不管 mklittlefs 成功失败, 都恢复 version.json (避免污染源代码)
+    _restore_version_file(original_ver, ver_path)
+
     if result.returncode != 0:
         sys.stderr.write(result.stdout.decode("utf-8", errors="replace"))
         sys.stderr.write(result.stderr.decode("utf-8", errors="replace"))

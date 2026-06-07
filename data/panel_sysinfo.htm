@@ -9,7 +9,8 @@
     <div class="info-card">
         <div class="info-card-title">固件</div>
         <table class="info-table">
-            <tr><td>版本</td><td id="sys-version">--</td></tr>
+            <tr><td>固件版本</td><td id="sys-version">--</td></tr>
+            <tr><td>前端版本</td><td id="sys-web-version">--</td></tr>
             <tr><td>编译时间</td><td id="sys-built">--</td></tr>
             <tr><td>运行时长</td><td id="sys-uptime">--</td></tr>
         </table>
@@ -84,6 +85,7 @@ function loadSysinfo() {
     fetch('/api/sysinfo').then(function(r) { return r.json(); }).then(function(s) {
         // 固件
         document.getElementById('sys-version').textContent = s.version || '--';
+        document.getElementById('sys-web-version').textContent = s.web_version || '--';
         document.getElementById('sys-built').textContent = s.built || '--';
         document.getElementById('sys-uptime').textContent = s.uptime || '--';
 
