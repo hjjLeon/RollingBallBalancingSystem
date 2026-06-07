@@ -374,6 +374,7 @@ git commit -m "feat(pid): add reset_i_only (zero integral, keep derivative state
 // === 校准心跳（tasks.cpp 读取以判定超时）===
 // 定义在 web_api.cpp（file-scope，非 static — static 会限内部链接）
 extern unsigned long g_last_calib_heartbeat_ms;
+extern unsigned long g_last_calib_hb_value_ms;   // 客户端最近发的 hb 值
 ```
 
 - [ ] **Step 2: 在 `web_api.cpp` 顶部定义**
@@ -382,7 +383,8 @@ extern unsigned long g_last_calib_heartbeat_ms;
 #include "trace.h"
 
 // === 校准心跳 ===
-unsigned long g_last_calib_heartbeat_ms = 0;   // 非 static，让 tasks.cpp extern 可见
+unsigned long g_last_calib_heartbeat_ms = 0;    // 上次 servo/test 调用时刻
+unsigned long g_last_calib_hb_value_ms = 2000;  // 客户端要求的心跳间隔（默认 2s）
 ```
 
 - [ ] **Step 3: 加 `/api/trace` handler**
@@ -479,6 +481,11 @@ static void handle_api_servo_test(WebServer& server) {
     }
     servo_driver_set_angles(a);
     g_last_calib_heartbeat_ms = millis();
+    // 记下客户端要求的心跳间隔（用于动态 timeout）
+    if (doc["hb"].is<unsigned long>()) {
+        unsigned long hb = doc["hb"];
+        if (hb >= 100 && hb <= 60000) g_last_calib_hb_value_ms = hb;
+    }
     server.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -557,13 +564,14 @@ while (true) {
     pid_x.set_limits(cfg.ctrl.out_min_rad, cfg.ctrl.out_max_rad);
     pid_y.set_limits(cfg.ctrl.out_min_rad, cfg.ctrl.out_max_rad);
 
-    // === 新增：CALIBRATION 心跳超时检查 ===
+    // === 新增：CALIBRATION 心跳超时检查（spec §4.4: timeout = max(hb*2, 5000)） ===
     SystemState cur = g_state;   // 抓一次
     if (cur == SystemState::CALIBRATION) {
-        unsigned long timeout = 5000;  // 5s 硬下限
+        unsigned long timeout = g_last_calib_hb_value_ms * 2;
+        if (timeout < 5000) timeout = 5000;   // spec 硬下限
         if (millis() - g_last_calib_heartbeat_ms > timeout) {
             g_state = SystemState::INIT;
-            Serial.println("[calib] heartbeat timeout, auto-exit");
+            Serial.printf("[calib] heartbeat timeout (%lu ms), auto-exit\n", timeout);
             cur = SystemState::INIT;
         }
     }
@@ -614,7 +622,13 @@ while (true) {
 }
 ```
 
-注：当前 `task_control_entry` 在最上面定义局部 `state` 变量。新版需要把状态读自 `g_state` 全局（因为 API 可改 CALIBRATION）。具体改法看现有结构。
+注：当前 `task_control_entry` 在最上面定义局部 `SystemState state` 变量。新版必须：
+- **删除局部 `state` 声明**（PR 1 已把 `g_state` 改为全局 `volatile`，避免双源 truth）
+- 每帧循环顶部 `SystemState cur = g_state;` 拷一份用
+- `state_transition` 返回值写回 `g_state`（不是局部）
+- 把原本读 `state` 的所有点（snapshot 写入、CALIBRATION 分支）改成读 `cur`
+
+同样，`pos_use` / `ax` / `ay` / `angles[3]` 在原代码中是 BALANCE 分支内的局部声明 —— 因为 trace_push 需要在所有分支用，**必须把这些声明上提到函数顶层**，并在 BALANCE 之外的分支也给默认值（例如 angles 初始为 `{cfg.geom.theta0_deg, ...}`，ax/ay 为 0，pos_use 为 last_pos）。
 
 - [ ] **Step 3: trace_init 加到 main.cpp setup**
 
@@ -934,8 +948,9 @@ function makeChart(elId, fields, colors, yRange) {
 
 function initCharts() {
     if (charts.pos) return;
+    // yRange 注：α 限幅按 spec 可达 ±0.5，position 归一化通常 ±1（超界 ~1.3 入 FAULT），舵机用 auto
     charts.pos   = makeChart('chart-pos',   ['x','y'],         ['#16a085','#27ae60'], [-1.5,1.5]);
-    charts.alpha = makeChart('chart-alpha', ['αX','αY'],       ['#3498db','#2c3e50'], [-0.3,0.3]);
+    charts.alpha = makeChart('chart-alpha', ['αX','αY'],       ['#3498db','#2c3e50'], [-0.55,0.55]);
     charts.servo = makeChart('chart-servo', ['S0','S1','S2'],  ['#e74c3c','#f39c12','#9b59b6'], null);
 }
 

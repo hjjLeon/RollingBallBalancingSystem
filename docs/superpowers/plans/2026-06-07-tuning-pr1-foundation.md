@@ -26,9 +26,8 @@
 | `src/tasks.cpp` | 修改 | 同上 + `WARMUP` 引用 |
 | `src/main.cpp` | 修改 | `setup()` 加 `rc_init()` |
 | `src/web_api.cpp` | 修改 | 4 个 `/api/config*` handler + 注册 |
-| `test/test_state/test_state.cpp` | 修改 | `CALIBRATE` → `WARMUP` |
-| `test/native/test_runtime_config.cpp` | 新增 | rc 模块单元测试 |
-| `test/native/test_state_calibration.cpp` | 新增 | state 重命名 + 路径回归 |
+| `test/test_state/test_state.cpp` | 修改 | `CALIBRATE` → `WARMUP`（含 test 函数名 + `RUN_TEST` 调用） |
+| `test/test_runtime_config/test_runtime_config.cpp` | 新增 | rc 模块单元测试（per-module 目录，与现有 `test/test_*` 风格一致） |
 | `data/index.html` | 修改 | nav 加「设置」按钮 |
 | `data/panel_settings.htm` | 新增 | 三 tab 容器 + dirty + 系统 tab |
 | `data/style.css` | 修改 | tab / 徽章 / 按钮样式 |
@@ -36,7 +35,9 @@
 
 ---
 
-### Task 1: fs_manager 加 read/write 字符串辅助
+### Task 1: fs_manager 加 write/rename 辅助（复用现有 fs_read）
+
+**Note:** `fs_manager.h` 已有 `String fs_read(const char*)`（返回 `String`，文件不存在返回空），直接复用，不新增 `fs_read_string`。新加 `fs_write_string`（接受 `String`，原子覆盖写）和 `fs_rename`（损坏文件备份用）。
 
 **Files:**
 - Modify: `lib/fs_manager/fs_manager.h`
@@ -45,25 +46,15 @@
 - [ ] **Step 1: 在 `fs_manager.h` 末尾加声明**
 
 ```cpp
-// === 文本读写辅助（runtime_config 用） ===
-String  fs_read_string(const char* path);              // 不存在/失败返回空 String
-bool    fs_write_string(const char* path, const String& contents);  // 原子覆盖写
-bool    fs_rename(const char* from, const char* to);   // 用于 .broken 备份
+// === runtime_config 用的辅助 ===
+bool fs_write_string(const char* path, const String& contents);  // 原子覆盖写
+bool fs_rename(const char* from, const char* to);                // 用于 .broken 备份
+// (fs_read 已存在，runtime_config 直接复用)
 ```
 
 - [ ] **Step 2: 实现于 `fs_manager.cpp`**
 
 ```cpp
-String fs_read_string(const char* path) {
-    File f = LittleFS.open(path, "r");
-    if (!f) return String();
-    String out;
-    out.reserve(f.size());
-    while (f.available()) out += (char)f.read();
-    f.close();
-    return out;
-}
-
 bool fs_write_string(const char* path, const String& contents) {
     File f = LittleFS.open(path, "w");
     if (!f) return false;
@@ -86,7 +77,7 @@ Expected: 编译通过，无新警告。
 
 ```bash
 git add lib/fs_manager/
-git commit -m "feat(fs): add fs_read_string/fs_write_string/fs_rename helpers"
+git commit -m "feat(fs): add fs_write_string and fs_rename helpers (reuse fs_read)"
 ```
 
 ---
@@ -206,12 +197,12 @@ git commit -m "feat(rc): scaffold runtime_config module with config_t and stubs"
 
 **Files:**
 - Modify: `lib/runtime_config/runtime_config.cpp`
-- Create: `test/native/test_runtime_config.cpp`
+- Create: `test/test_runtime_config/test_runtime_config.cpp`
 
 - [ ] **Step 1: 写失败测试 `test_baked_in_defaults`**
 
 ```cpp
-// test/native/test_runtime_config.cpp
+// test/test_runtime_config/test_runtime_config.cpp
 #include <unity.h>
 #include "runtime_config.h"
 #include "config.h"
@@ -290,7 +281,7 @@ git commit -m "feat(rc): baked_in_from_macros derives config_t from config.h"
 
 **Files:**
 - Modify: `lib/runtime_config/runtime_config.cpp`
-- Modify: `test/native/test_runtime_config.cpp`
+- Modify: `test/test_runtime_config/test_runtime_config.cpp`
 
 - [ ] **Step 1: 加测试 `test_rc_init_bootstraps_when_missing`**
 
@@ -345,7 +336,7 @@ git commit -m "feat(rc): rc_init bootstraps defaults when /config.json missing"
 
 **Files:**
 - Modify: `lib/runtime_config/runtime_config.cpp`
-- Modify: `test/native/test_runtime_config.cpp`
+- Modify: `test/test_runtime_config/test_runtime_config.cpp`
 
 - [ ] **Step 1: 加范围表（顶部 static const）**
 
@@ -428,7 +419,7 @@ Expected: 全通过。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add lib/runtime_config/runtime_config.cpp test/native/test_runtime_config.cpp
+git add lib/runtime_config/runtime_config.cpp test/test_runtime_config/test_runtime_config.cpp
 git commit -m "feat(rc): apply_json_to_config with per-field clamp ranges"
 ```
 
@@ -438,7 +429,7 @@ git commit -m "feat(rc): apply_json_to_config with per-field clamp ranges"
 
 **Files:**
 - Modify: `lib/runtime_config/runtime_config.cpp`
-- Modify: `test/native/test_runtime_config.cpp`
+- Modify: `test/test_runtime_config/test_runtime_config.cpp`
 
 - [ ] **Step 1: 加测试 3 个**
 
@@ -511,7 +502,7 @@ Expected: 通过。
 - [ ] **Step 4: 提交**
 
 ```bash
-git add lib/runtime_config/runtime_config.cpp test/native/test_runtime_config.cpp
+git add lib/runtime_config/runtime_config.cpp test/test_runtime_config/test_runtime_config.cpp
 git commit -m "feat(rc): rc_init handles missing/corrupt/well-formed/missing-version paths"
 ```
 
@@ -521,7 +512,7 @@ git commit -m "feat(rc): rc_init handles missing/corrupt/well-formed/missing-ver
 
 **Files:**
 - Modify: `lib/runtime_config/runtime_config.cpp`
-- Modify: `test/native/test_runtime_config.cpp`
+- Modify: `test/test_runtime_config/test_runtime_config.cpp`
 
 - [ ] **Step 1: 加测试 4 个**
 
@@ -667,7 +658,7 @@ Expected: 通过。
 - [ ] **Step 4: 提交**
 
 ```bash
-git add lib/runtime_config/runtime_config.cpp test/native/test_runtime_config.cpp
+git add lib/runtime_config/runtime_config.cpp test/test_runtime_config/test_runtime_config.cpp
 git commit -m "feat(rc): implement set/save/reset/revert/is_dirty/to_json with re-entrancy-safe locks"
 ```
 
@@ -694,7 +685,12 @@ Expected: 看到 `state.h:5`, `state.cpp:9,12,19-22`, `tasks.cpp` 若有, `test_
 - `lib/state/state.cpp` line 12: `return "CALIBRATE"` → `return "WARMUP"`
 - `lib/state/state.cpp` line 19-22: 两处 `SystemState::CALIBRATE` → `WARMUP`
 - `src/tasks.cpp`: 如果有 `CALIBRATE` 引用一并改（grep 结果指引）
-- `test/test_state/test_state.cpp`: 所有 `CALIBRATE` 字符串和 enum 改 `WARMUP`
+- `test/test_state/test_state.cpp`: **完整 rename**：
+  - 函数名 `test_init_to_calibrate_on_ball_found` → `test_init_to_warmup_on_ball_found`
+  - 函数名 `test_calibrate_to_balance_on_ball` → `test_warmup_to_balance_on_ball`
+  - 函数内所有 `SystemState::CALIBRATE` → `SystemState::WARMUP`
+  - main 函数里 `RUN_TEST(test_init_to_calibrate_on_ball_found)` → `RUN_TEST(test_init_to_warmup_on_ball_found)`
+  - main 函数里 `RUN_TEST(test_calibrate_to_balance_on_ball)` → `RUN_TEST(test_warmup_to_balance_on_ball)`
 - `README.md`: 状态机示意中 `CALIBRATE` → `WARMUP`
 
 - [ ] **Step 3: 确认 panel_status.htm 无 `'CALIBRATE'` 字符串**
@@ -822,28 +818,20 @@ git commit -m "feat(control,state): consume runtime_config snapshot instead of c
 **Files:**
 - Modify: `src/main.cpp`
 
-- [ ] **Step 1: 在 setup() 里 fs_mount() 后加 rc_init()**
-
-```cpp
-if (!fs_mount()) {
-    Serial.println("LittleFS mount FAILED (non-fatal)");
-} else {
-    Serial.printf("LittleFS OK, used=%u total=%u\n", fs_used(), fs_total());
-    rc_init();   // <-- 新增
-}
-```
-
-注意：`rc_init` 必须在 fs_mount 成功后才能调（依赖 LittleFS）。
-
-如果 fs_mount 失败，需要 fallback：
+- [ ] **Step 1: 在 setup() 里 fs_mount() 之后无条件调 rc_init()**
 
 ```cpp
 if (!fs_mount()) {
     Serial.println("LittleFS mount FAILED (non-fatal); config defaults only");
-    // 仍然要让 rc_init 初始化 g_runtime/g_saved 为默认，避免控制循环读到零
-    rc_init();   // rc_init 内部见 fs_exists 失败会走默认路径
+} else {
+    Serial.printf("LittleFS OK, used=%u total=%u\n", fs_used(), fs_total());
 }
+// 无条件调用 — fs 挂载失败时 rc_init 会走默认路径（fs_exists 返回 false）
+// 不调会让 g_runtime / g_saved 保持零初始化，控制循环读到 0 值，PID 失效
+rc_init();
 ```
+
+注意：`rc_init` 内部 `fs_exists("/config.json")` 在 fs 未挂载时会返回 false → 直接走默认路径 + 尝试写盘（失败但不致命）。这是宽松回退最后一道防线。
 
 - [ ] **Step 2: 加 include**
 
@@ -1136,7 +1124,13 @@ $$('.tab-btn').forEach(btn => {
 $$('[data-path]').forEach(el => {
     el.addEventListener('change', () => {
         let v = el.value;
-        if (el.type === 'number') v = parseFloat(v);
+        if (el.type === 'number') {
+            v = parseFloat(v);
+            if (!Number.isFinite(v)) {           // 防 NaN / Infinity 发到后端
+                el.value = getPath(workingCopy, el.dataset.path);  // 还原
+                return;
+            }
+        }
         schedulePatch(el.dataset.path, v);
     });
 });
