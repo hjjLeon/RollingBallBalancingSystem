@@ -3,11 +3,12 @@
 #include <cmath>
 #include "config.h"
 
-void control_inverse_kinematics(double alpha_x, double alpha_y, double angles_deg[3]) {
+void control_inverse_kinematics(double alpha_x, double alpha_y,
+                                const config_t& cfg, double angles_deg[3]) {
     // 见 spec §9
-    const double R = GEOM_R_PLATE;
-    const double r = GEOM_R_ARM;
-    const double theta0 = GEOM_THETA0;
+    const double R = cfg.geom.r_plate_mm;
+    const double r = cfg.geom.r_arm_mm;
+    const double theta0 = cfg.geom.theta0_deg;
 
     double dh[3];
     dh[0] =  R * alpha_x;
@@ -47,6 +48,16 @@ void PID::reset() {
     last_deriv_ = 0;
     first_update_ = true;
 }
+
+void PID::reset_i_only() {
+    // 部分 reset：只清积分项。
+    // 保留 last_error_/last_deriv_/first_update_ 以避免下一帧微分冲击，
+    // 用于在保持 D 通道历史的同时（例如模式切换/重置 I 通道）使用。
+    integral_ = 0;
+}
+
+void PID::set_gains(double kp, double ki, double kd) { kp_=kp; ki_=ki; kd_=kd; }
+void PID::set_limits(double mn, double mx) { out_min_=mn; out_max_=mx; }
 
 double PID::update(double setpoint, double measured, double dt) {
     double error = setpoint - measured;

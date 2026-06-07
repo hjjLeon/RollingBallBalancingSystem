@@ -61,6 +61,10 @@ static void handle_panel_log() {
     serve_static_file("/panel_log.htm");
 }
 
+static void handle_panel_settings() {
+    serve_static_file("/panel_settings.htm");
+}
+
 static void handle_download_js() {
     serve_static_file("/download.js");
 }
@@ -71,6 +75,18 @@ static void handle_style() {
 
 static void handle_upload_js() {
     serve_static_file("/upload.js");
+}
+
+// --- /lib/* 通配路由（uPlot 等 vendor 资源） ---
+// mklittlefs 把 /lib/ 当真子目录存文件，所以原样传 server.uri() 即可
+static void handle_lib_assets() {
+    String path = server.uri();   // e.g. "/lib/uPlot.min.css"
+    if (!path.startsWith("/lib/")) {
+        server.send(404, "text/plain", "Not Found");
+        return;
+    }
+    // 路径原样查 fs（mklittlefs 写 image 时已把 /lib/uPlot.* 作为 flat 路径）
+    serve_static_file(path.c_str());
 }
 
 // --- MJPEG 流（保持现有实现） ---
@@ -127,9 +143,12 @@ void web_stream_start() {
     server.on("/panel_ota", handle_panel_ota);
     server.on("/panel_sysinfo", handle_panel_sysinfo);
     server.on("/panel_log", handle_panel_log);
+    server.on("/panel_settings", handle_panel_settings);
     server.on("/download.js", handle_download_js);
     server.on("/style.css", handle_style);
     server.on("/upload.js", handle_upload_js);
+    server.on("/lib/uPlot.iife.min.js", handle_lib_assets);
+    server.on("/lib/uPlot.min.css", handle_lib_assets);
     server.on("/stream", handle_stream);
 
     // API 路由

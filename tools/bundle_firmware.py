@@ -185,11 +185,16 @@ def _parse_partitions_for_fs(partitions_csv: str, filesystem: str = "littlefs"):
     """从分区表 CSV 解析 filesystem 分区大小。
 
     参考 PIO espressif32 builder/main.py 的 _parse_partitions + __fetch_fs_size。
-    找到 type=data 且 subtype=spiffs|littlefs|fat 的分区, 返回 size (int, bytes)。
-    若找不到, 返回 None (调用方决定是否回退到默认值)。"""
+    找到 type=data 且 subtype 匹配 filesystem 类型的分区, 返回 size (int, bytes)。
+    若找不到, 返回 None (调用方决定是否回退到默认值)。
+
+    注意 subtype 约定: ESP32 框架默认 CSV 一直用 "spiffs" 作为 subtype 名
+    (即使 board_build.filesystem = littlefs), 所以 littlefs 查询同时接受
+    两种 subtype 写法。"""
     subtype_aliases = {
-        "littlefs": ("littlefs",),
-        "spiffs": ("spiffs",),
+        # "littlefs" partition 实际可写为 "littlefs" 或 "spiffs" (legacy/default)
+        "littlefs": ("littlefs", "spiffs"),
+        "spiffs": ("spiffs", "littlefs"),
         "fatfs": ("fat", "fatfs"),
     }
     wanted = subtype_aliases.get(filesystem, (filesystem,))
@@ -217,15 +222,14 @@ def _resolve_fs_size(project_dir: str, env_name: str) -> int:
     """解析 FS 分区大小。
 
     优先级:
-      1. 解析 $BUILD_DIR/../partitions.bin 对应的 CSV (由 board_build.partitions
-         决定; PlatformIO 在构建时把 .pio/build/<env>/partitions.bin 拷贝自
-         <framework>/tools/partitions/<board_build.partitions>)。
-      2. 回退到 _LITTLEFS_DEFAULT_SIZE (128KB), 匹配 min_spiffs.csv。
+      1. 从 platformio.ini 的 board_build.partitions 字段读出 CSV 路径
+         (可能含 "partitions/foo.csv" 这种项目相对路径, 或纯文件名 "default.csv"
+         表示 framework 自带)。
+      2. 按 PIO 的查找顺序解析:
+         a. 项目根相对路径 (例如 "partitions/dual_ota_1p5M_256K.csv")
+         b. framework-arduinoespressif32/tools/partitions/<name>
+      3. 都找不到: 回退到 _LITTLEFS_DEFAULT_SIZE (128KB), 匹配 min_spiffs.csv。
     """
-    # Board config: PlatformIO 解析的 board_build.partitions 是相对 framework
-    # 目录的 CSV, 但 .pio/build/<env>/partitions.bin 是已生成的二进制版本, 不
-    # 适用。直接读 platformio.ini 的 board_build.partitions 字段, 然后到
-    # framework-arduinoespressif32/tools/partitions/ 找同名 CSV。
     partitions_csv_name = None
     ini_path = os.path.join(project_dir, "platformio.ini")
     if os.path.isfile(ini_path):
@@ -240,7 +244,6 @@ def _resolve_fs_size(project_dir: str, env_name: str) -> int:
                         in_target = s == f"[env:{env_name}]"
                         continue
                     if in_target and s.startswith("board_build.partitions"):
-                        # board_build.partitions = min_spiffs.csv
                         parts = s.split("=", 1)
                         if len(parts) == 2:
                             partitions_csv_name = parts[1].strip()
@@ -249,18 +252,27 @@ def _resolve_fs_size(project_dir: str, env_name: str) -> int:
             pass
 
     if partitions_csv_name:
-        fw_partitions = os.path.join(
-            os.path.expanduser("~"),
-            ".platformio",
-            "packages",
-            "framework-arduinoespressif32",
-            "tools",
-            "partitions",
-            partitions_csv_name,
-        )
-        size = _parse_partitions_for_fs(fw_partitions, "littlefs")
-        if size is not None:
-            return size
+        # 1. 项目级路径 (含分隔符 → 视作相对 project_dir 的路径)
+        project_csv = os.path.join(project_dir, partitions_csv_name)
+        if os.path.isfile(project_csv):
+            size = _parse_partitions_for_fs(project_csv, "littlefs")
+            if size is not None:
+                return size
+
+        # 2. framework 自带 (纯文件名, 无路径分隔符)
+        if os.sep not in partitions_csv_name and "/" not in partitions_csv_name:
+            fw_partitions = os.path.join(
+                os.path.expanduser("~"),
+                ".platformio",
+                "packages",
+                "framework-arduinoespressif32",
+                "tools",
+                "partitions",
+                partitions_csv_name,
+            )
+            size = _parse_partitions_for_fs(fw_partitions, "littlefs")
+            if size is not None:
+                return size
 
     return _LITTLEFS_DEFAULT_SIZE
 
@@ -359,18 +371,34 @@ def build_littlefs(project_dir: str, env_name: str = "esp32cam") -> str:
     .pio/build/<env>/ 把 firmware.bin 干掉的问题 (因为 hook 是在 firmware.bin
     构建完成 *之后* 调度的, 重新跑 buildfs 会自伤)。
 
-    若 littlefs.bin 已存在 (例如主 run 阶段已经产出), 直接复用, 不重复打包。
+    缓存策略: 若 littlefs.bin 存在, 比对其大小与当前 fs_size, 仅在一致时复用;
+    不一致 (例如分区 CSV 改了) 直接删掉重建。背景: 此前 "存在即复用" 的
+    激进缓存会在分区布局变更、fs_size 改大/改小时复用到陈旧镜像, 把
+    ENOSPC 截断的镜像当成合法的, 烧到设备上整个 fs 损坏。
     """
     candidate = os.path.join(project_dir, ".pio", "build", env_name, "littlefs.bin")
-    if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
-        return candidate
+    expected_size = _resolve_fs_size(project_dir, env_name)
+
+    if os.path.isfile(candidate):
+        actual_size = os.path.getsize(candidate)
+        if actual_size == expected_size:
+            return candidate
+        # 大小不一致: 旧镜像作废, 重新打
+        print(
+            f"[bundle] WARN: littlefs.bin 大小 {actual_size} != 分区 fs_size "
+            f"{expected_size}, 重新打"
+        )
+        try:
+            os.remove(candidate)
+        except OSError as e:
+            raise RuntimeError(f"无法删除陈旧 littlefs.bin: {e}")
 
     mklittlefs = _find_mklittlefs()
     data_dir = os.path.join(project_dir, "data")
     if not os.path.isdir(data_dir):
         # 没有 data 目录: 不应静默成功, 给出明确错误
         raise RuntimeError(f"data 目录不存在: {data_dir}")
-    fs_size = _resolve_fs_size(project_dir, env_name)
+    fs_size = expected_size
 
     # 注入时间戳到 version.json (mklittlefs 之前), 跑完恢复
     original_ver, ver_path = _inject_version_into_data(project_dir)

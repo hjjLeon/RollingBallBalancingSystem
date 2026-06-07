@@ -12,7 +12,9 @@ void loop() {}
 #include "config.h"
 #include <esp_task_wdt.h>
 #include "fs_manager.h"
+#include "runtime_config.h"
 #include "log.h"
+#include "trace.h"
 
 void setup() {
     Serial.begin(115200);
@@ -20,12 +22,16 @@ void setup() {
     Serial.println("M8: filesystem boot");
 
     if (!fs_mount()) {
-        Serial.println("LittleFS mount FAILED (non-fatal)");
+        Serial.println("LittleFS mount FAILED (non-fatal); config defaults only");
     } else {
         Serial.printf("LittleFS OK, used=%u total=%u\n", fs_used(), fs_total());
     }
+    // 无条件调用 — fs 挂载失败时 rc_init 会走默认路径（fs_exists 返回 false）
+    // 不调会让 g_runtime / g_saved 保持零初始化，控制循环读到 0 值，PID 失效
+    rc_init();
 
     log_init();
+    trace_init();
 
     servo_driver_init();
     if (camera_init() != 0) {

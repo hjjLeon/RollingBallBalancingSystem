@@ -2,10 +2,11 @@
 
 enum class SystemState {
     INIT,
-    CALIBRATE,
+    WARMUP,
     BALANCE,
     FAULT,
-    NO_BALL
+    NO_BALL,
+    CALIBRATION,   // 手动校准模式
 };
 
 struct StateSnapshot {

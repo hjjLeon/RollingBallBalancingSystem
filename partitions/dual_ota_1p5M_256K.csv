@@ -1,0 +1,27 @@
+# Custom partition table - Rolling Ball Balancing System
+# Goal: dual app slot (OTA rollback) + larger app headroom + small spiffs
+# Flash: 4MB (AI-Thinker ESP32-CAM)
+#
+# Layout:
+#   0x009000  nvs       20K   config / credentials
+#   0x00E000  otadata    8K   OTA state (dual app switching)
+#   0x010000  app0    1536K   current / previous fw (~1000K actual, 50% headroom)
+#   0x190000  app1    1536K   next fw (OTA upgrade target slot)
+#   0x310000  spiffs   256K   web assets (current 130K, ~2x margin)
+#   0x350000  (end)   ~728K   free for bootloader upgrades / future
+#
+# Alignment: app 64K (0x10000), spiffs 64K, nvs/otadata 4K - all compliant.
+# Companion changes:
+#   - platformio.ini: board_build.partitions = partitions/dual_ota_1p5M_256K.csv
+#   - tools/bundle_firmware.py: support project-level CSV (was framework-only)
+#   - tools/burn_via_usb*.sh: write_flash offset 0x310000 (was 0x290000)
+#
+# NOTE: keep this file ASCII-only; PIO reads it with system default codec
+# (GBK on zh-CN Windows) and crashes on UTF-8 comments.
+#
+# Name,    Type, SubType, Offset,  Size,
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x180000,
+app1,     app,  ota_1,   0x190000,0x180000,
+spiffs,   data, spiffs,  0x310000,0x40000,

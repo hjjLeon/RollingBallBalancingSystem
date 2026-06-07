@@ -15,7 +15,10 @@
 #include <esp_partition.h>
 #include <freertos/task.h>
 #include "bundle_format.h"
+#include "runtime_config.h"
 #include "log.h"
+#include "trace.h"
+#include "servo_driver.h"
 
 // === CPU 使用率跟踪（idle hook 方式） ===
 static volatile unsigned long idle_tick_core0 = 0;
@@ -33,6 +36,10 @@ static bool IRAM_ATTR idle_hook_core1(void) {
 
 static unsigned long last_wall_ticks = 0;
 static unsigned long last_idle_sum = 0;
+
+// === 校准心跳 ===
+volatile unsigned long g_last_calib_heartbeat_ms = 0;    // 上次 servo/test 调用时刻
+volatile unsigned long g_last_calib_hb_value_ms = 2000;  // 客户端要求的心跳间隔（默认 2s）
 
 // 返回 0–100 的 CPU 使用率百分比；首次调用返回 -1
 static int calc_cpu_usage_pct() {
@@ -640,6 +647,50 @@ static void handle_api_ota_reboot(WebServer& server) {
     ESP.restart();
 }
 
+// --- 运行时配置 API ---
+static void handle_api_config_get(WebServer& server) {
+    JsonDocument doc = rc_to_json();
+    String out; serializeJson(doc, out);
+    server.send(200, "application/json", out);
+}
+
+static void handle_api_config_patch(WebServer& server) {
+    String body = server.arg("plain");
+    JsonDocument doc;
+    if (deserializeJson(doc, body) || !doc.is<JsonObject>()) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad json\"}");
+        return;
+    }
+    rc_set_from_json(doc.as<JsonObject>());
+    JsonDocument resp;
+    resp["ok"] = true;
+    resp["dirty"] = rc_is_dirty();
+    String out; serializeJson(resp, out);
+    server.send(200, "application/json", out);
+}
+
+static void handle_api_config_save(WebServer& server) {
+    if (!rc_save_to_fs()) {
+        server.send(500, "application/json", "{\"ok\":false,\"error\":\"fs write failed\"}");
+        return;
+    }
+    server.send(200, "application/json", "{\"ok\":true}");
+}
+
+static void handle_api_config_reset(WebServer& server) {
+    rc_reset_to_defaults();
+    JsonDocument resp;
+    resp["ok"] = true;
+    resp["dirty"] = rc_is_dirty();
+    String out; serializeJson(resp, out);
+    server.send(200, "application/json", out);
+}
+
+static void handle_api_config_revert(WebServer& server) {
+    rc_revert_to_saved();
+    server.send(200, "application/json", "{\"ok\":true,\"dirty\":false}");
+}
+
 // === 日志 API ===
 static void handle_api_logs_content(WebServer& server) {
     if (!fs_exists(LOG_FILE_PATH)) {
@@ -712,6 +763,121 @@ static void handle_api_fs_download(WebServer& server) {
     server.send(200, "application/octet-stream", body);
 }
 
+// --- Trace API（最近 N 个样本） ---
+static void handle_api_trace(WebServer& server) {
+    uint32_t n = 60;  // 默认 2s
+    if (server.hasArg("n")) {
+        long v = server.arg("n").toInt();
+        if (v < 1) v = 1;
+        if (v > 900) v = 900;
+        n = (uint32_t)v;
+    }
+    // 900 × 36 B = 32 KB — 太大不进栈; 一次性 PSRAM 分配后缓存。
+    // ESP32-CAM 有 PSRAM, ps_malloc 优先走 PSRAM, 失败则回退 DRAM。
+    static trace_sample_t* buf = nullptr;
+    static bool buf_ready = false;
+    if (!buf_ready) {
+        buf = (trace_sample_t*)ps_malloc(sizeof(trace_sample_t) * 900);
+        buf_ready = (buf != nullptr);
+    }
+    if (!buf_ready) {
+        server.send(500, "application/json", "{\"ok\":false,\"error\":\"trace buf alloc failed\"}");
+        return;
+    }
+    size_t got = trace_dump_recent(n, buf);
+
+    JsonDocument doc;
+    doc["now_ms"] = millis();
+    JsonArray arr = doc["samples"].to<JsonArray>();
+    for (size_t i = 0; i < got; i++) {
+        JsonArray row = arr.add<JsonArray>();
+        row.add(buf[i].t_ms);
+        row.add(buf[i].state);
+        row.add(buf[i].x_norm);
+        row.add(buf[i].y_norm);
+        row.add(buf[i].alpha_x);
+        row.add(buf[i].alpha_y);
+        row.add(buf[i].s0_deg);
+        row.add(buf[i].s1_deg);
+        row.add(buf[i].s2_deg);
+    }
+    String out; serializeJson(doc, out);
+    server.send(200, "application/json", out);
+}
+
+// --- 校准 API ---
+static void handle_api_calibrate_enter(WebServer& server) {
+    if (g_state == SystemState::CALIBRATION) {
+        server.send(409, "application/json", "{\"ok\":false,\"error\":\"already in CALIBRATION\"}");
+        return;
+    }
+    g_state = SystemState::CALIBRATION;
+    g_last_calib_heartbeat_ms = millis();
+    Serial.println("[calib] enter CALIBRATION");
+    server.send(200, "application/json", "{\"ok\":true}");
+}
+
+static void handle_api_calibrate_exit(WebServer& server) {
+    if (g_state != SystemState::CALIBRATION) {
+        server.send(409, "application/json", "{\"ok\":false,\"error\":\"not in CALIBRATION\"}");
+        return;
+    }
+    g_state = SystemState::INIT;
+    Serial.println("[calib] exit CALIBRATION");
+    server.send(200, "application/json", "{\"ok\":true}");
+}
+
+// --- 舵机测试 API ---
+static void handle_api_servo_test(WebServer& server) {
+    if (g_state != SystemState::CALIBRATION) {
+        server.send(409, "application/json", "{\"ok\":false,\"error\":\"not in CALIBRATION\"}");
+        return;
+    }
+    String body = server.arg("plain");
+    JsonDocument doc;
+    if (deserializeJson(doc, body)) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad json\"}");
+        return;
+    }
+    JsonArray angles = doc["angles"].as<JsonArray>();
+    if (angles.size() != 3) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"angles must be 3\"}");
+        return;
+    }
+    config_t cfg = rc_get_snapshot();
+    double theta0 = cfg.geom.theta0_deg;
+    double lo = theta0 - 30, hi = theta0 + 30;
+    double a[3];
+    for (int i = 0; i < 3; i++) {
+        a[i] = angles[i];
+        if (a[i] < lo || a[i] > hi) {
+            char err[128];
+            snprintf(err, sizeof(err), "{\"ok\":false,\"error\":\"angle[%d]=%.1f out of [%.1f,%.1f]\"}",
+                     i, a[i], lo, hi);
+            server.send(400, "application/json", err);
+            return;
+        }
+    }
+    servo_driver_set_angles(a);
+    g_last_calib_heartbeat_ms = millis();
+    // 记下客户端要求的心跳间隔（用于动态 timeout）
+    if (doc["hb"].is<unsigned long>()) {
+        unsigned long hb = doc["hb"];
+        if (hb >= 100 && hb <= 60000) g_last_calib_hb_value_ms = hb;
+    }
+    server.send(200, "application/json", "{\"ok\":true}");
+}
+
+// --- PID 重置 I 项 API ---
+static void handle_api_pid_reset_i(WebServer& server) {
+    if (g_state != SystemState::BALANCE) {
+        server.send(409, "application/json", "{\"ok\":false,\"error\":\"not in BALANCE\"}");
+        return;
+    }
+    pid_reset_i_request();   // 见 Task 7 — tasks.cpp 提供 flag
+    server.send(200, "application/json", "{\"ok\":true}");
+}
+
 // --- 统一注册 ---
 void web_api_register(WebServer& server) {
     server.on("/api/sysinfo", HTTP_GET, [&server]() {
@@ -752,10 +918,20 @@ void web_api_register(WebServer& server) {
     server.on("/api/ota/reboot", HTTP_POST, [&server]() {
         handle_api_ota_reboot(server);
     });
+    server.on("/api/config", HTTP_GET,  [&server](){ handle_api_config_get(server); });
+    server.on("/api/config", HTTP_POST, [&server](){ handle_api_config_patch(server); });
+    server.on("/api/config/save",   HTTP_POST, [&server](){ handle_api_config_save(server); });
+    server.on("/api/config/reset",  HTTP_POST, [&server](){ handle_api_config_reset(server); });
+    server.on("/api/config/revert", HTTP_POST, [&server](){ handle_api_config_revert(server); });
     server.on("/api/logs/content", HTTP_GET, [&server]() { handle_api_logs_content(server); });
     server.on("/api/logs/download", HTTP_GET, [&server]() { handle_api_logs_download(server); });
     server.on("/api/logs/clear", HTTP_POST, [&server]() { handle_api_logs_clear(server); });
     server.on("/api/logs/level", HTTP_GET, [&server]() { handle_api_logs_level_get(server); });
     server.on("/api/logs/level", HTTP_POST, [&server]() { handle_api_logs_level_post(server); });
     server.on("/api/fs/download", HTTP_GET, [&server]() { handle_api_fs_download(server); });
+    server.on("/api/trace",            HTTP_GET,  [&server](){ handle_api_trace(server); });
+    server.on("/api/calibrate/enter",  HTTP_POST, [&server](){ handle_api_calibrate_enter(server); });
+    server.on("/api/calibrate/exit",   HTTP_POST, [&server](){ handle_api_calibrate_exit(server); });
+    server.on("/api/servo/test",       HTTP_POST, [&server](){ handle_api_servo_test(server); });
+    server.on("/api/pid/reset_i",      HTTP_POST, [&server](){ handle_api_pid_reset_i(server); });
 }

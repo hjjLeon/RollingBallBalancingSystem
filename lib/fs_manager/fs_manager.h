@@ -22,3 +22,8 @@ bool fs_exists(const char* path);
 size_t fs_size(const char* path);  // 单文件大小;不存在返回 0
 size_t fs_used();
 size_t fs_total();
+
+// === runtime_config 用的辅助 ===
+bool fs_write_string(const char* path, const String& contents);  // 原子覆盖写
+bool fs_rename(const char* from, const char* to);                // 用于 .broken 备份
+// (fs_read 已存在，runtime_config 直接复用)

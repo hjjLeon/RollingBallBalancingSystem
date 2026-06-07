@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/lib/uPlot.min.css">
+<script src="/lib/uPlot.iife.min.js"></script>
+
+<div class="settings-root">
+  <div class="settings-topbar">
+    <div class="tab-buttons">
+      <button class="tab-btn active" data-tab="mech">机械参数</button>
+      <button class="tab-btn" data-tab="pid">PID 调试</button>
+      <button class="tab-btn" data-tab="sys">系统设置</button>
+    </div>
+    <div class="topbar-right">
+      <span id="dirty-badge" class="hidden">● 未保存改动</span>
+      <button id="btn-save"   class="btn btn-green" disabled>保存到设备</button>
+      <button id="btn-revert" class="btn"           disabled>重置为已保存</button>
+    </div>
+  </div>
+
+  <!-- 机械 tab —— Task 9 完整 -->
+  <div class="tab-pane" data-pane="mech">
+    <table class="cfg-table" id="mech-table">
+        <tr><th>板半径 r_plate (mm)</th>
+            <td><input type="number" step="0.1" data-path="geom.r_plate_mm"></td>
+            <td class="range">(10–200)</td></tr>
+        <tr><th>舵机臂长 r_arm (mm)</th>
+            <td><input type="number" step="0.1" data-path="geom.r_arm_mm"></td>
+            <td class="range">(1–50)</td></tr>
+        <tr><th>连杆长 l_link (mm)</th>
+            <td><input type="number" step="0.1" data-path="geom.l_link_mm"></td>
+            <td class="range">(5–100)</td></tr>
+        <tr><th>舵机中位 θ₀ (deg)</th>
+            <td><input type="number" step="0.1" data-path="geom.theta0_deg"></td>
+            <td class="range">(60–120)</td></tr>
+    </table>
+
+    <div class="action-row">
+        <button id="btn-calib-enter" class="btn">进入校准模式</button>
+    </div>
+
+    <!-- 校准模式 UI，进入后显示 -->
+    <div id="calib-ui" class="calib-ui hidden">
+        <h3>校准模式 <span id="calib-badge" class="badge badge-warn">CALIBRATION</span></h3>
+        <p class="warn">⚠ 控制循环已暂停。拖动滑块调整舵机角度，对齐板水平。</p>
+
+        <div class="calib-servo">
+            <label>舵机 0 (S0)</label>
+            <input type="range" id="calib-s0" step="0.1">
+            <input type="number" id="calib-s0-num" step="0.1" style="width:80px">
+            <span id="calib-s0-disp">--°</span>
+        </div>
+        <div class="calib-servo">
+            <label>舵机 1 (S1)</label>
+            <input type="range" id="calib-s1" step="0.1">
+            <input type="number" id="calib-s1-num" step="0.1" style="width:80px">
+            <span id="calib-s1-disp">--°</span>
+        </div>
+        <div class="calib-servo">
+            <label>舵机 2 (S2)</label>
+            <input type="range" id="calib-s2" step="0.1">
+            <input type="number" id="calib-s2-num" step="0.1" style="width:80px">
+            <span id="calib-s2-disp">--°</span>
+        </div>
+
+        <div class="action-row">
+            <button id="btn-calib-center" class="btn">全部归中位 (θ₀)</button>
+            <button id="btn-calib-exit"   class="btn btn-danger">退出校准</button>
+        </div>
+    </div>
+  </div>
+
+  <!-- PID tab —— PR 2 完整 -->
+  <div class="tab-pane hidden" data-pane="pid">
+    <h3>PID 参数</h3>
+    <table class="cfg-table">
+        <tr><th></th><th>X 轴</th><th>Y 轴</th><th></th></tr>
+        <tr><th>KP</th>
+            <td><input type="number" step="0.1" data-path="ctrl.kp_x"></td>
+            <td><input type="number" step="0.1" data-path="ctrl.kp_y"></td>
+            <td class="range">(0–50)</td></tr>
+        <tr><th>KI</th>
+            <td><input type="number" step="0.01" data-path="ctrl.ki_x"></td>
+            <td><input type="number" step="0.01" data-path="ctrl.ki_y"></td>
+            <td class="range">(0–10)</td></tr>
+        <tr><th>KD</th>
+            <td><input type="number" step="0.01" data-path="ctrl.kd_x"></td>
+            <td><input type="number" step="0.01" data-path="ctrl.kd_y"></td>
+            <td class="range">(0–5)</td></tr>
+        <tr><th>输出限幅 ±α (rad)</th>
+            <td colspan="2">
+                <input type="number" step="0.01" data-path="ctrl.out_min_rad" style="width:80px"> ~
+                <input type="number" step="0.01" data-path="ctrl.out_max_rad" style="width:80px">
+            </td>
+            <td class="range">(-0.5–0.5)</td></tr>
+        <tr><th>D 滤波 α</th>
+            <td colspan="2"><input type="number" step="0.01" data-path="ctrl.deriv_lpf_alpha"></td>
+            <td class="range">(0–1)</td></tr>
+    </table>
+
+    <div class="action-row">
+        <button id="btn-pid-reset-i" class="btn" disabled title="仅 BALANCE 时可用">复位积分 (I=0)</button>
+    </div>
+
+    <h3>曲线
+        <select id="trace-window">
+            <option value="2">2s</option>
+            <option value="5" selected>5s</option>
+            <option value="15">15s</option>
+            <option value="30">30s</option>
+        </select>
+        <button id="btn-trace-pause" class="btn">⏸ 暂停</button>
+    </h3>
+
+    <div class="chart-block">
+        <div class="chart-title">球位置 (归一化 ±1)</div>
+        <div id="chart-pos"></div>
+    </div>
+    <div class="chart-block">
+        <div class="chart-title">PID 输出 α (rad)</div>
+        <div id="chart-alpha"></div>
+    </div>
+    <div class="chart-block">
+        <div class="chart-title">舵机角度 (°)</div>
+        <div id="chart-servo"></div>
+    </div>
+  </div>
+
+  <!-- 系统 tab —— PR 1 完整 -->
+  <div class="tab-pane hidden" data-pane="sys">
+    <h3>状态机阈值</h3>
+    <table class="cfg-table">
+      <tr><th>出界判 fault 帧数</th>
+          <td><input type="number" step="1" data-path="state.frames_out_of_bounds"></td>
+          <td class="range">(1–60)</td></tr>
+      <tr><th>无球判 NO_BALL 帧数</th>
+          <td><input type="number" step="1" data-path="state.frames_no_ball"></td>
+          <td class="range">(1–60)</td></tr>
+      <tr><th>无球时历史衰减系数</th>
+          <td><input type="number" step="0.01" data-path="state.decay_per_frame"></td>
+          <td class="range">(0–1)</td></tr>
+      <tr><th>历史衰减最长帧数</th>
+          <td><input type="number" step="1" data-path="state.decay_cap_frames"></td>
+          <td class="range">(0–30)</td></tr>
+      <tr><th>出界半径阈值（归一化）</th>
+          <td><input type="number" step="0.01" data-path="state.fault_radius_norm"></td>
+          <td class="range">(1.0–2.0)</td></tr>
+      <tr><th>恢复需稳定帧数</th>
+          <td><input type="number" step="1" data-path="state.frames_recover"></td>
+          <td class="range">(1–30)</td></tr>
+    </table>
+
+    <h3>操作</h3>
+    <div class="action-row">
+      <button id="btn-reset"  class="btn btn-danger">恢复出厂默认</button>
+      <button id="btn-reboot" class="btn">重启设备</button>
+    </div>
+    <div class="action-row">
+      <button id="btn-export" class="btn" disabled title="等待文件下载组件合并">导出 config.json</button>
+      <button id="btn-import" class="btn" disabled title="等待文件下载组件合并">导入 config.json</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let baseline = null;
+let workingCopy = null;
+let dirty = false;
+
+function $(sel, root) { return (root || document).querySelector(sel); }
+function $$(sel, root) { return Array.from((root || document).querySelectorAll(sel)); }
+
+function getPath(obj, path) {
+    return path.split('.').reduce((o, k) => o && o[k] !== undefined ? o[k] : undefined, obj);
+}
+function setPath(obj, path, val) {
+    const keys = path.split('.');
+    const last = keys.pop();
+    let cur = obj;
+    keys.forEach(k => { if (!cur[k]) cur[k] = {}; cur = cur[k]; });
+    cur[last] = val;
+}
+function deepEqual(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+function loadConfig() {
+    fetch('/api/config').then(r => r.json()).then(cfg => {
+        baseline = cfg;
+        workingCopy = JSON.parse(JSON.stringify(cfg));
+        fillForm();
+        setDirty(false);
+    });
+}
+
+function fillForm() {
+    $$('[data-path]').forEach(el => {
+        const v = getPath(workingCopy, el.dataset.path);
+        if (v !== undefined) el.value = v;
+    });
+}
+
+function setDirty(d) {
+    dirty = d;
+    $('#dirty-badge').classList.toggle('hidden', !d);
+    $('#btn-save').disabled   = !d;
+    $('#btn-revert').disabled = !d;
+}
+
+let patchTimer = null;
+function schedulePatch(path, val) {
+    setPath(workingCopy, path, val);
+    setDirty(!deepEqual(workingCopy, baseline));
+    clearTimeout(patchTimer);
+    patchTimer = setTimeout(() => {
+        const patch = {};
+        setPath(patch, path, val);
+        fetch('/api/config', {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify(patch)
+        }).then(r => r.json()).then(resp => {
+            // 后端可能 clamp，重新拉一次同步显示
+            fetch('/api/config').then(r => r.json()).then(cfg => {
+                workingCopy = cfg;
+                fillForm();
+                setDirty(!deepEqual(workingCopy, baseline));
+            });
+        });
+    }, 250);
+}
+
+// tab 切换
+$$('.tab-btn').forEach(btn => {
+    btn.onclick = () => {
+        $$('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const target = btn.dataset.tab;
+        $$('.tab-pane').forEach(p => p.classList.toggle('hidden', p.dataset.pane !== target));
+    };
+});
+
+// 字段输入
+$$('[data-path]').forEach(el => {
+    el.addEventListener('change', () => {
+        let v = el.value;
+        if (el.type === 'number') {
+            v = parseFloat(v);
+            if (!Number.isFinite(v)) {           // 防 NaN / Infinity 发到后端
+                el.value = getPath(workingCopy, el.dataset.path);  // 还原
+                return;
+            }
+        }
+        schedulePatch(el.dataset.path, v);
+    });
+});
+
+// 顶条按钮
+$('#btn-save').onclick = () => {
+    fetch('/api/config/save', {method:'POST'}).then(r => r.json()).then(j => {
+        if (j.ok) { baseline = JSON.parse(JSON.stringify(workingCopy)); setDirty(false); }
+    });
+};
+$('#btn-revert').onclick = () => {
+    fetch('/api/config/revert', {method:'POST'}).then(() => loadConfig());
+};
+
+// 系统 tab 按钮
+$('#btn-reset').onclick = () => {
+    if (!confirm('恢复出厂默认？')) return;
+    fetch('/api/config/reset', {method:'POST'}).then(() => fetch('/api/config'))
+        .then(r => r.json()).then(cfg => {
+            workingCopy = cfg;
+            fillForm();
+            setDirty(!deepEqual(workingCopy, baseline));
+        });
+};
+$('#btn-reboot').onclick = () => {
+    if (!confirm('确认重启？')) return;
+    fetch('/api/ota/reboot', {method:'POST'});
+};
+
+loadConfig();
+
+// === 机械 tab + 校准模式 ===
+let calibKeepAlive = null;
+let lastCalibAngles = null;
+
+function setMechFieldsDisabled(disabled) {
+    $$('#mech-table input').forEach(el => { el.disabled = disabled; el.title = disabled ? '退出校准后可编辑' : ''; });
+}
+
+function updateSliderRanges() {
+    const theta0 = workingCopy && workingCopy.geom && workingCopy.geom.theta0_deg;
+    if (theta0 === undefined) return;
+    const lo = theta0 - 30, hi = theta0 + 30, mid = theta0;
+    ['s0','s1','s2'].forEach(k => {
+        const r = $('#calib-'+k);
+        const n = $('#calib-'+k+'-num');
+        r.min = lo; r.max = hi; r.value = mid;
+        n.min = lo; n.max = hi; n.value = mid;
+        $('#calib-'+k+'-disp').textContent = mid.toFixed(1) + '°';
+    });
+}
+
+function sendServoTest() {
+    const angles = ['s0','s1','s2'].map(k => parseFloat($('#calib-'+k).value));
+    lastCalibAngles = angles;
+    fetch('/api/servo/test', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({angles, hb: 2000})
+    });
+}
+
+let servoThrottle = null;
+function throttledServoTest() {
+    if (servoThrottle) return;
+    servoThrottle = setTimeout(() => { servoThrottle = null; sendServoTest(); }, 50);
+}
+
+function bindCalibSlider(k) {
+    const r = $('#calib-'+k);
+    const n = $('#calib-'+k+'-num');
+    const d = $('#calib-'+k+'-disp');
+    r.oninput = () => { n.value = r.value; d.textContent = parseFloat(r.value).toFixed(1)+'°'; throttledServoTest(); };
+    n.onchange = () => { r.value = n.value; d.textContent = parseFloat(n.value).toFixed(1)+'°'; throttledServoTest(); };
+}
+bindCalibSlider('s0'); bindCalibSlider('s1'); bindCalibSlider('s2');
+
+$('#btn-calib-enter').onclick = () => {
+    fetch('/api/calibrate/enter', {method:'POST'}).then(r => r.json()).then(j => {
+        if (!j.ok) { alert('校准失败：' + j.error); return; }
+        updateSliderRanges();
+        $('#calib-ui').classList.remove('hidden');
+        $('#btn-calib-enter').disabled = true;
+        setMechFieldsDisabled(true);
+        // 起手发一次（中位）
+        sendServoTest();
+        // 1.5s keep-alive
+        calibKeepAlive = setInterval(() => { if (lastCalibAngles) sendServoTest(); }, 1500);
+    });
+};
+$('#btn-calib-exit').onclick = () => {
+    fetch('/api/calibrate/exit', {method:'POST'}).then(() => {
+        $('#calib-ui').classList.add('hidden');
+        $('#btn-calib-enter').disabled = false;
+        setMechFieldsDisabled(false);
+        clearInterval(calibKeepAlive); calibKeepAlive = null;
+        lastCalibAngles = null;
+    });
+};
+$('#btn-calib-center').onclick = () => {
+    const theta0 = workingCopy.geom.theta0_deg;
+    ['s0','s1','s2'].forEach(k => {
+        $('#calib-'+k).value = theta0;
+        $('#calib-'+k+'-num').value = theta0;
+        $('#calib-'+k+'-disp').textContent = theta0.toFixed(1)+'°';
+    });
+    sendServoTest();
+};
+
+// === PID 曲线 ===
+const traceBuf = [];      // [{t, x, y, ax, ay, s0, s1, s2}, ...]
+let lastSeq = 0;
+let tracePaused = false;
+let traceWindowSec = 5;
+let tracePullTimer = null;
+let charts = { pos: null, alpha: null, servo: null };
+
+function makeChart(elId, fields, colors, yRange) {
+    const opts = {
+        width: $('#'+elId).clientWidth || 600,
+        height: 130,
+        scales: { x: { time: false }, y: yRange ? { auto: false, range: yRange } : { auto: true } },
+        series: [
+            { label: 't (ms)' },
+            ...fields.map((f, i) => ({ label: f, stroke: colors[i], width: 1.5 }))
+        ],
+        axes: [
+            { space: 60 },
+            { space: 30 }
+        ],
+        cursor: { show: false }
+    };
+    return new uPlot(opts, [[],...fields.map(()=>[])], $('#'+elId));
+}
+
+function initCharts() {
+    if (charts.pos) return;
+    // yRange 注：α 限幅按 spec 可达 ±0.5，position 归一化通常 ±1（超界 ~1.3 入 FAULT），舵机用 auto
+    charts.pos   = makeChart('chart-pos',   ['x','y'],         ['#16a085','#27ae60'], [-1.5,1.5]);
+    charts.alpha = makeChart('chart-alpha', ['αX','αY'],       ['#3498db','#2c3e50'], [-0.55,0.55]);
+    charts.servo = makeChart('chart-servo', ['S0','S1','S2'],  ['#e74c3c','#f39c12','#9b59b6'], null);
+}
+
+function pruneBuf() {
+    if (!traceBuf.length) return;
+    const cutoff = traceBuf[traceBuf.length-1].t - traceWindowSec * 1000 * 1.1;
+    while (traceBuf.length && traceBuf[0].t < cutoff) traceBuf.shift();
+}
+
+function redrawCharts() {
+    if (!traceBuf.length) return;
+    const ts = traceBuf.map(s => s.t);
+    charts.pos.setData([ts, traceBuf.map(s=>s.x), traceBuf.map(s=>s.y)]);
+    charts.alpha.setData([ts, traceBuf.map(s=>s.ax), traceBuf.map(s=>s.ay)]);
+    charts.servo.setData([ts, traceBuf.map(s=>s.s0), traceBuf.map(s=>s.s1), traceBuf.map(s=>s.s2)]);
+}
+
+function fetchTrace(n) {
+    return fetch('/api/trace?n=' + n).then(r => r.json()).then(j => {
+        const fresh = j.samples.filter(row => row[0] > lastSeq);
+        fresh.forEach(row => {
+            traceBuf.push({ t: row[0], state: row[1], x: row[2], y: row[3], ax: row[4], ay: row[5], s0: row[6], s1: row[7], s2: row[8] });
+        });
+        if (fresh.length) lastSeq = fresh[fresh.length-1][0];
+        pruneBuf();
+        redrawCharts();
+    });
+}
+
+function startTracePolling() {
+    initCharts();
+    // 初始填满
+    fetchTrace(traceWindowSec * 30);
+    if (tracePullTimer) clearInterval(tracePullTimer);
+    tracePullTimer = setInterval(() => {
+        if (!tracePaused) fetchTrace(35);
+    }, 1000);
+}
+
+function stopTracePolling() {
+    if (tracePullTimer) { clearInterval(tracePullTimer); tracePullTimer = null; }
+}
+
+// 切到 PID tab 时启动；离开时停止
+$$('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        if (btn.dataset.tab === 'pid') startTracePolling();
+        else stopTracePolling();
+    });
+});
+
+$('#trace-window').onchange = () => {
+    traceWindowSec = parseFloat($('#trace-window').value);
+    if (!tracePaused) fetchTrace(traceWindowSec * 30);
+};
+
+$('#btn-trace-pause').onclick = () => {
+    tracePaused = !tracePaused;
+    $('#btn-trace-pause').textContent = tracePaused ? '▶ 继续' : '⏸ 暂停';
+    if (!tracePaused) fetchTrace(35);
+};
+
+$('#btn-pid-reset-i').onclick = () => {
+    fetch('/api/pid/reset_i', {method:'POST'}).then(r => r.json()).then(j => {
+        if (!j.ok) alert('复位失败：' + j.error);
+    });
+};
+
+// 根据 state 启停 reset_i 按钮（用 /api/status 轮询）
+setInterval(() => {
+    fetch('/api/status').then(r => r.json()).then(s => {
+        $('#btn-pid-reset-i').disabled = (s.state !== 'BALANCE');
+    });
+}, 1000);
+</script>

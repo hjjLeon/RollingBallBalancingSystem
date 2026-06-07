@@ -101,7 +101,7 @@ GET /api/status
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| state | string | 状态机状态: INIT / CALIBRATE / BALANCE / FAULT / NO_BALL |
+| state | string | 状态机状态: INIT / WARMUP / BALANCE / FAULT / NO_BALL |
 | x, y | float | 球归一化坐标 (-1.0 ~ 1.0) |
 | ax, ay | float | 平台倾角 (rad) |
 | s0, s1, s2 | float | 舵机角度 (度) |
