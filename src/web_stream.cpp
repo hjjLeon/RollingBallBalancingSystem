@@ -57,6 +57,14 @@ static void handle_panel_sysinfo() {
     serve_static_file("/panel_sysinfo.htm");
 }
 
+static void handle_panel_log() {
+    serve_static_file("/panel_log.htm");
+}
+
+static void handle_download_js() {
+    serve_static_file("/download.js");
+}
+
 static void handle_style() {
     serve_static_file("/style.css");
 }
@@ -118,6 +126,8 @@ void web_stream_start() {
     server.on("/panel_files", handle_panel_files);
     server.on("/panel_ota", handle_panel_ota);
     server.on("/panel_sysinfo", handle_panel_sysinfo);
+    server.on("/panel_log", handle_panel_log);
+    server.on("/download.js", handle_download_js);
     server.on("/style.css", handle_style);
     server.on("/upload.js", handle_upload_js);
     server.on("/stream", handle_stream);
