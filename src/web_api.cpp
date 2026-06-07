@@ -268,6 +268,14 @@ static uint32_t g_fw_size = 0;             // 打包时固件块大小
 static uint32_t g_fs_size = 0;             // 打包时 littlefs 块大小
 static const esp_partition_t* g_fs_part = nullptr;
 
+// OTA 诊断: 阶段 2 进度日志节流 (每 ~50KB 打一次)
+static uint32_t g_last_logged_consumed = 0;
+static const uint32_t OTA_LOG_INTERVAL = 50 * 1024;
+
+// OTA 看门狗: 阶段 2 超过 30s 没有任何 chunk 视为卡死
+static unsigned long g_last_chunk_millis = 0;
+static const unsigned long OTA_CHUNK_TIMEOUT_MS = 30000;
+
 static void ota_reset_state() {
     g_is_bundle = false;
     g_hdr_pos = 0;
@@ -275,6 +283,8 @@ static void ota_reset_state() {
     g_fw_size = 0;
     g_fs_size = 0;
     g_fs_part = nullptr;
+    g_last_logged_consumed = 0;
+    g_last_chunk_millis = 0;
     memset(g_hdr_buf, 0, sizeof(g_hdr_buf));
 }
 
@@ -285,6 +295,23 @@ static void handle_api_ota_update(WebServer& server) {
         g_ota_ok = false;
         g_ota_msg = "";
         ota_reset_state();
+        Serial.printf("[ota] start t=%lu name=%s totalSize=%u currentSize=%u\n",
+                      millis(), upload.filename.c_str(),
+                      (unsigned)upload.totalSize, (unsigned)upload.currentSize);
+    }
+
+    // 看门狗: 阶段 2 卡死检测 (Upload 状态为 WRITE 但 >30s 没有新 chunk)
+    if (g_hdr_pos >= sizeof(bundle_header_t) && upload.status == UPLOAD_FILE_WRITE) {
+        if (g_last_chunk_millis != 0 &&
+            (millis() - g_last_chunk_millis) > OTA_CHUNK_TIMEOUT_MS) {
+            Serial.printf("[ota] watchdog: no chunk for %lu ms, aborting (consumed=%u fw=%u fs=%u)\n",
+                          (unsigned long)(millis() - g_last_chunk_millis),
+                          (unsigned)g_payload_consumed, (unsigned)g_fw_size, (unsigned)g_fs_size);
+            g_ota_msg = "OTA 超时：阶段 2 写入卡死";
+            Update.abort();
+            g_last_chunk_millis = 0;
+            return;
+        }
     }
 
     const uint8_t* buf = upload.buf;
@@ -301,14 +328,35 @@ static void handle_api_ota_update(WebServer& server) {
         g_hdr_pos += take;
         consumed = take;
 
-        if (g_hdr_pos == sizeof(bundle_header_t)) {
+        if (g_hdr_pos < sizeof(bundle_header_t)) {
+            // 包头尚未收完: 打印进度 (每个 chunk 都打, 包头只有 28 字节)
+            Serial.printf("[ota] header t=%lu pos=%u/%u magic=%08lX\n",
+                          millis(), (unsigned)g_hdr_pos,
+                          (unsigned)sizeof(bundle_header_t),
+                          (unsigned long)(*(uint32_t*)g_hdr_buf));
+        } else {
+            // 包头收完: 先打一次完整 hex 前缀供诊断
+            Serial.printf("[ota] header complete t=%lu magic=%08lX\n",
+                          millis(), (unsigned long)(*(uint32_t*)g_hdr_buf));
+
             bundle_info_t info;
             if (bundle_parse(g_hdr_buf, sizeof(g_hdr_buf), &info)) {
                 // 打包文件
                 g_is_bundle = true;
                 g_fw_size = info.fw_size;
                 g_fs_size = info.fs_size;
-                if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+                Serial.printf("[ota] bundle parsed fw_size=%u fs_size=%u total=%u\n",
+                              (unsigned)g_fw_size, (unsigned)g_fs_size,
+                              (unsigned)(g_fw_size + g_fs_size));
+
+                // 关键修复: 用已知的 fw_size (而非 UPDATE_SIZE_UNKNOWN) 调
+                // Update.begin, 让 Update 引擎准确知道 fw 区的结束位置。
+                // 之前用 UPDATE_SIZE_UNKNOWN 会让引擎把后续的 fs 字节也当成
+                // 固件来尝试写入, 触发混淆/卡死。
+                bool begin_ok = Update.begin((size_t)g_fw_size);
+                Serial.printf("[ota] Update.begin(fw_size=%u) -> %s\n",
+                              (unsigned)g_fw_size, begin_ok ? "OK" : "FAIL");
+                if (!begin_ok) {
                     g_ota_msg = "OTA初始化失败";
                     Update.abort();
                     return;
@@ -319,22 +367,33 @@ static void handle_api_ota_update(WebServer& server) {
                     ESP_PARTITION_SUBTYPE_DATA_SPIFFS,
                     nullptr);
                 if (!g_fs_part) {
+                    Serial.println("[ota] FATAL: littlefs partition not found");
                     g_ota_msg = "找不到 littlefs 分区";
                     Update.abort();
                     return;
                 }
+                Serial.printf("[ota] fs partition name=%s addr=0x%08x size=%u\n",
+                              g_fs_part->label, (unsigned)g_fs_part->address,
+                              (unsigned)g_fs_part->size);
                 if (g_fs_size > g_fs_part->size) {
+                    Serial.printf("[ota] FATAL: fs_size=%u > part_size=%u\n",
+                                  (unsigned)g_fs_size, (unsigned)g_fs_part->size);
                     g_ota_msg = "littlefs 数据超出分区";
                     Update.abort();
                     return;
                 }
                 if (g_fw_size > OTA_MAX_FW_SIZE) {
+                    Serial.printf("[ota] FATAL: fw_size=%u > OTA_MAX_FW_SIZE=%u\n",
+                                  (unsigned)g_fw_size, (unsigned)OTA_MAX_FW_SIZE);
                     g_ota_msg = "固件超出分区";
                     Update.abort();
                     return;
                 }
                 // 预擦除 littlefs 分区
-                if (esp_partition_erase_range(g_fs_part, 0, g_fs_part->size) != ESP_OK) {
+                esp_err_t er = esp_partition_erase_range(g_fs_part, 0, g_fs_part->size);
+                Serial.printf("[ota] fs partition erase -> %s\n",
+                              er == ESP_OK ? "OK" : "FAIL");
+                if (er != ESP_OK) {
                     g_ota_msg = "擦除 littlefs 失败";
                     Update.abort();
                     return;
@@ -342,6 +401,7 @@ static void handle_api_ota_update(WebServer& server) {
             } else {
                 // 旧版单 .bin 模式
                 g_is_bundle = false;
+                Serial.println("[ota] old single .bin mode");
                 if (!Update.begin()) {
                     g_ota_msg = "OTA初始化失败";
                     return;
@@ -366,6 +426,12 @@ static void handle_api_ota_update(WebServer& server) {
         uint8_t* p = (uint8_t*)buf + consumed;
         size_t remaining = len - consumed;
 
+        // 记录首个阶段 2 chunk 的时间戳, 启动看门狗
+        if (g_last_chunk_millis == 0 && g_hdr_pos >= sizeof(bundle_header_t)) {
+            g_last_chunk_millis = millis();
+        }
+
+        bool crossed_boundary = false;
         if (g_is_bundle) {
             // 当前 chunk 可能横跨 fw/fs 边界
             while (remaining > 0) {
@@ -374,6 +440,8 @@ static void handle_api_ota_update(WebServer& server) {
                     size_t in_fw = g_fw_size - g_payload_consumed;
                     size_t chunk = (remaining < in_fw) ? remaining : in_fw;
                     if (Update.write(p, chunk) != chunk) {
+                        Serial.printf("[ota] FATAL: Update.write failed at fw_offset=%u chunk=%u\n",
+                                      (unsigned)(g_payload_consumed), (unsigned)chunk);
                         g_ota_msg = "固件写入失败";
                         Update.abort();
                         return;
@@ -383,10 +451,16 @@ static void handle_api_ota_update(WebServer& server) {
                     g_payload_consumed += chunk;
                 } else {
                     // 进入 fs 区
+                    if (!crossed_boundary) {
+                        crossed_boundary = true;
+                        Serial.println("[ota] crossing to fs region");
+                    }
                     size_t in_fs_offset = g_payload_consumed - g_fw_size;
                     size_t in_fs_remaining = g_fs_size - in_fs_offset;
                     size_t chunk = (remaining < in_fs_remaining) ? remaining : in_fs_remaining;
                     if (esp_partition_write(g_fs_part, in_fs_offset, p, chunk) != ESP_OK) {
+                        Serial.printf("[ota] FATAL: esp_partition_write failed at fs_offset=%u chunk=%u\n",
+                                      (unsigned)in_fs_offset, (unsigned)chunk);
                         g_ota_msg = "littlefs 写入失败";
                         Update.abort();
                         return;
@@ -395,6 +469,15 @@ static void handle_api_ota_update(WebServer& server) {
                     remaining -= chunk;
                     g_payload_consumed += chunk;
                 }
+            }
+            // 节流进度日志
+            if (g_payload_consumed - g_last_logged_consumed >= OTA_LOG_INTERVAL) {
+                uint32_t total = g_fw_size + g_fs_size;
+                uint32_t pct = (total > 0) ? (g_payload_consumed * 100 / total) : 0;
+                Serial.printf("[ota] phase2 progress t=%lu consumed=%u/%u (%u%%) crossed=%d\n",
+                              millis(), (unsigned)g_payload_consumed, (unsigned)total,
+                              (unsigned)pct, (int)crossed_boundary);
+                g_last_logged_consumed = g_payload_consumed;
             }
         } else {
             // 旧版单 .bin 模式
@@ -405,12 +488,21 @@ static void handle_api_ota_update(WebServer& server) {
             }
             g_payload_consumed += remaining;
         }
+        // 阶段 2 有进展, 重置看门狗
+        g_last_chunk_millis = millis();
     }
 
     if (upload.status == UPLOAD_FILE_END) {
+        Serial.printf("[ota] end received, validating... t=%lu consumed=%u (expected %u)\n",
+                      millis(), (unsigned)g_payload_consumed,
+                      (unsigned)(g_fw_size + g_fs_size));
+        g_last_chunk_millis = 0;  // 关闭看门狗
+
         if (g_is_bundle) {
             // 验证收到的总字节数与头部声明一致
             if (g_payload_consumed != g_fw_size + g_fs_size) {
+                Serial.printf("[ota] FATAL: byte count mismatch consumed=%u expected=%u\n",
+                              (unsigned)g_payload_consumed, (unsigned)(g_fw_size + g_fs_size));
                 g_ota_msg = "上传字节数不匹配";
                 Update.abort();
                 return;
@@ -418,12 +510,16 @@ static void handle_api_ota_update(WebServer& server) {
             // 依赖 Update.end() 自带的固件校验 + 头部 CRC 的一致性
             // (主机会算好, 头部自包含, Update 写完后再做一次 read-back
             // 校验代价过大且冗余)。
-            if (!Update.end(true)) {
+            bool end_ok = Update.end(true);
+            Serial.printf("[ota] Update.end(true) bundle -> %s\n", end_ok ? "OK" : "FAIL");
+            if (!end_ok) {
                 g_ota_msg = "固件校验失败";
                 return;
             }
         } else {
-            if (!Update.end(true)) {
+            bool end_ok = Update.end(true);
+            Serial.printf("[ota] Update.end(true) single -> %s\n", end_ok ? "OK" : "FAIL");
+            if (!end_ok) {
                 g_ota_msg = "校验失败";
                 return;
             }
@@ -432,6 +528,7 @@ static void handle_api_ota_update(WebServer& server) {
         g_ota_msg = g_is_bundle
             ? "固件+前端已就绪，等待重启"
             : "固件已就绪，等待重启";
+        Serial.printf("[ota] OK, ready for reboot msg=\"%s\"\n", g_ota_msg.c_str());
     }
 }
 
