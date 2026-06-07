@@ -180,6 +180,8 @@ rc_init():
   g_saved   = g_runtime
 ```
 
+**版本兼容：** `/config.json` 缺少 `version` 字段视为 `v1`（向后兼容 versioning 引入前的文件）。`version > 1` 视为未来格式 → 当前实现按 v1 解析存在的字段、报警告日志、不阻塞。
+
 **`merge_with_clamp` 规则：**
 - 字段缺失 → defaults 对应值，日志 `[config] missing field 'ctrl.kp_y', using default 8.0`
 - 字段类型错 → 同上 + 日志 `wrong type`
@@ -238,12 +240,27 @@ rc_init():
 
 ### 4.3 状态机扩展
 
-`lib/state/state.h` 新增第 5 个状态：
+**先处理命名冲突：** `lib/state/state.h` 已存在 `SystemState::CALIBRATE` 枚举值，但其当前语义是"球被发现后到稳定平衡之间的暖机过渡"（`INIT → ball_found → CALIBRATE → ball_found → BALANCE`），与本 spec 要新增的"用户手动校准模式"完全不同。
+
+**决策（PR 1 范围）：** 将现有 `CALIBRATE` 重命名为 `WARMUP`（语义更准确）。涉及改动：
+
+- `lib/state/state.{h,cpp}`：enum 重命名 + `state_name()` 返回字符串改 `"WARMUP"`
+- `src/tasks.cpp`：所有 `SystemState::CALIBRATE` 引用改 `WARMUP`
+- `test/test_state/test_state.cpp`：同样改
+- `README.md`：状态机示意改名
+- 已归档的 spec/plan 文档（`docs/superpowers/specs/2026-06-06-ball-balancing-system-design.md`、`docs/superpowers/plans/2026-06-06-ball-balancing-system.md`）**不动**——它们是历史记录，重命名会破坏 git blame 含义
+- 前端 `panel_status.htm`：当前用 `s.state === 'BALANCE'` / `'FAULT'` 判断徽章 class，未引用 `'CALIBRATE'` 字符串，但若用户曾依赖 `'CALIBRATE'` 显示，重命名后将变 `'WARMUP'`（这是预期改动，不需特别迁移）
+
+**新增 `CALIBRATION`（PR 2 范围）：**
 
 ```cpp
 enum class SystemState {
-    INIT, BALANCE, FAULT, NO_BALL,
-    CALIBRATION,   // 新增
+    INIT,
+    WARMUP,        // 原 CALIBRATE，PR 1 重命名
+    BALANCE,
+    FAULT,
+    NO_BALL,
+    CALIBRATION,   // 新增，PR 2 — 用户手动校准模式
 };
 ```
 
@@ -268,13 +285,19 @@ enum class SystemState {
 
 1. **状态检查**：非 CALIBRATION → 409。
 2. **角度限位**：每个角度必须在 `[theta0 - 30, theta0 + 30]` 内，超出 → 400。物理板倾角不超过 ~10°（对应 ±30° 舵机偏）能避免连杆撞结构。
-3. **心跳超时**：每次调用刷新 `g_last_calib_heartbeat_ms`。控制循环每帧检查：
-   ```
-   if (state == CALIBRATION && millis() - g_last_calib_heartbeat_ms > timeout_ms)
-       自动调 exit
-   ```
-   `timeout_ms = max(client_hb × 2, 5000)`。覆盖网络断开 / 浏览器关页 / 客户端崩溃。
-4. **服务端日志**：每次进入/退出 CALIBRATION 在 Serial 打日志。
+3. **心跳超时**：
+   - 每次 `POST /api/servo/test` 调用刷新 `g_last_calib_heartbeat_ms = millis()`。
+   - **前端还每 1.5s 复发一次"上次角度"作 keep-alive**（即用户停手不拖时），这次复发就是普通的 `POST /api/servo/test`，自然刷新心跳。
+   - 控制循环每帧检查：
+     ```
+     if (state == CALIBRATION && millis() - g_last_calib_heartbeat_ms > timeout_ms)
+         自动调 exit
+     ```
+   - `timeout_ms = max(client_hb × 2, 5000)`。客户端 `hb: 2000` → timeout = 5000 ms。1.5s keep-alive 安全覆盖。
+   - 网络断开 / 浏览器关页 / 客户端崩溃 → 5s 后自动 exit。
+   - `g_last_calib_heartbeat_ms` 作为 `static` 变量住在 `src/web_api.cpp`，**仅在 PR 2 引入**，不属于 `lib/runtime_config/` 或 `lib/trace/`。
+4. **校准模式下机械参数表单锁定**：进入 CALIBRATION 后，前端机械 tab 的 4 个数值输入框全部 `disabled` + tooltip "退出校准后可编辑"。理由：若用户在校准时改 `θ₀`，已发出的 angle 命令仍按旧 θ₀ 范围 clamp（后端取 snapshot 是异步的），且滑块限位也要重算，状态空间复杂。锁定是最简且无意外的处理。其他 tab（PID、系统）字段不锁。
+5. **服务端日志**：每次进入/退出 CALIBRATION 在 Serial 打日志。
 
 ### 4.5 `POST /api/pid/reset_i`
 
@@ -307,6 +330,8 @@ size_t trace_dump_recent(uint32_t n, trace_sample_t out[]); // API 调
 ```
 
 ### 5.3 线程模型
+
+`trace_mtx` 是模块私有 `SemaphoreHandle_t`，在 `lib/trace/trace.cpp` 内 `static` 声明，不通过 `trace.h` 暴露。所有访问只能通过 `trace_push` / `trace_dump_recent` 两个公共函数走。Native test 模式（`PIO_UNIT_TESTING`）下用 `std::mutex` stub 替代（沿用 `lib/fs_manager/` 同样做法）。
 
 - 控制任务 30Hz 调 `trace_push()`：抢 `trace_mtx` → 写一个 sample → 释放。临界区 < 50 µs。
 - web 任务在 handler 里调 `trace_dump_recent(n, buf)`：抢同一把 mtx → memcpy n 个样本 → 释放。n=35 拷贝 1.26 KB，临界区 < 100 µs。
@@ -519,6 +544,13 @@ function onRevertClick() {
 - `test_trace_dump_n_returns_chronological`
 - `test_trace_dump_n_clamps_to_count`
 
+**state（PR 1 + PR 2）：**
+- `test_state_warmup_renamed_from_calibrate`（PR 1：调用 `state_name(SystemState::WARMUP)` → 字符串 `"WARMUP"`；不再有 `CALIBRATE`）
+- `test_state_transition_warmup_path`（PR 1：INIT → ball_found → WARMUP → ball_found → BALANCE 路径回归测）
+- `test_state_calibration_self_loop`（PR 2：current=CALIBRATION 时 `state_transition` 不论 input 都返回 CALIBRATION）
+
+**校准心跳超时（PR 2，集成测）：** 由于 `g_last_calib_heartbeat_ms` 住在 `src/web_api.cpp` 且依赖 `millis()`/`WebServer`，native 单元测试覆盖成本高。改在设备级集成测试里覆盖（见 §7.2 PR 2 第 7 条「拔网线 30s → 自动 exit」）。如需 native 覆盖，可把超时判定逻辑抽成纯函数 `should_exit_calibration(uint32_t now_ms, uint32_t last_hb_ms, uint32_t timeout_ms) → bool`，加 `test_calibration_heartbeat_timeout_pure`。**列为推荐，不在 PR 2 必做范围。**
+
 ### 7.2 设备级集成测试（手工，PR 验收前必跑）
 
 **PR 1 验收清单：**
@@ -556,28 +588,29 @@ function onRevertClick() {
 | P1.1 | 新模块 `lib/runtime_config/` | `runtime_config.{h,cpp}` | ~250 行 |
 | P1.2 | `fs_manager` 加 `fs_read_string` / `fs_write_string` | `lib/fs_manager/` | ~30 行 |
 | P1.3 | 全代码搜替可调宏 → `rc_get_snapshot().*` | `lib/control/`, `lib/state/`, `src/tasks.cpp` | ~50 行变更 |
-| P1.4 | `main.cpp` 调 `rc_init()` | `src/main.cpp` | +3 行 |
-| P1.5 | API `/api/config`, `/save`, `/reset`, `/revert` | `src/web_api.cpp` | ~120 行 |
-| P1.6 | `index.html` nav 加按钮 | `data/index.html` | +1 行 |
-| P1.7 | `panel_settings.htm` 三 tab 骨架 + 系统 tab + dirty + 保存/重置 | `data/panel_settings.htm` | ~250 行 |
-| P1.8 | `style.css` 加 tab/徽章/按钮样式 | `data/style.css` | ~50 行 |
-| P1.9 | Native 单测 | `test/native/test_runtime_config.cpp` | ~200 行 |
+| P1.4 | **state enum 重命名** `CALIBRATE` → `WARMUP`（全文件同步） | `lib/state/state.{h,cpp}`, `src/tasks.cpp`, `test/test_state/`, `README.md` | ~20 行变更 |
+| P1.5 | `main.cpp` 调 `rc_init()` | `src/main.cpp` | +3 行 |
+| P1.6 | API `/api/config`, `/save`, `/reset`, `/revert` | `src/web_api.cpp` | ~120 行 |
+| P1.7 | `index.html` nav 加按钮 | `data/index.html` | +1 行 |
+| P1.8 | `panel_settings.htm` 三 tab 骨架 + 系统 tab + dirty + 保存/重置 | `data/panel_settings.htm` | ~250 行 |
+| P1.9 | `style.css` 加 tab/徽章/按钮样式 | `data/style.css` | ~50 行 |
+| P1.10 | Native 单测：runtime_config + state(WARMUP 路径) | `test/native/test_runtime_config.cpp`, `test/test_state/` | ~220 行 |
 
-**总估 diff：** ~950 行。
+**总估 diff：** ~970 行。
 
 ### PR 2：机械 tab + PID tab + 校准模式
 
 | # | 任务 | 文件 | 体积估 |
 |---|---|---|---|
-| P2.1 | 新模块 `lib/trace/` | `trace.{h,cpp}` | ~100 行 |
-| P2.2 | `state` 加 `CALIBRATION` + transition 旁路 | `lib/state/state.{h,cpp}` | ~20 行 |
-| P2.3 | `tasks.cpp` 控制循环：CALIBRATION 分支 + `trace_push()` + 心跳超时 | `src/tasks.cpp` | ~40 行 |
-| P2.4 | API `/api/trace`, `/calibrate/{enter,exit}`, `/servo/test`, `/pid/reset_i` | `src/web_api.cpp` | ~150 行 |
+| P2.1 | 新模块 `lib/trace/`（含 `static SemaphoreHandle_t trace_mtx`） | `trace.{h,cpp}` | ~100 行 |
+| P2.2 | `state` 加 `CALIBRATION` enum + transition 旁路 | `lib/state/state.{h,cpp}` | ~20 行 |
+| P2.3 | `tasks.cpp`：控制循环 CALIBRATION 分支 + `trace_push()` + 每帧检查心跳超时（读 `g_last_calib_heartbeat_ms`） | `src/tasks.cpp` | ~40 行 |
+| P2.4 | API `/api/trace`, `/calibrate/{enter,exit}`, `/servo/test`, `/pid/reset_i`；定义 `static unsigned long g_last_calib_heartbeat_ms` 于 `web_api.cpp`，`extern` 给 `tasks.cpp` 读 | `src/web_api.cpp`, `src/web_api.h` | ~150 行 |
 | P2.5 | uPlot 库 vendor in | `data/lib/uplot.min.{js,css}` | 43 KB 二进制 |
-| P2.6 | `panel_settings.htm` 机械 tab 含校准 UI | `data/panel_settings.htm` | +200 行 |
+| P2.6 | `panel_settings.htm` 机械 tab 含校准 UI（含 CALIBRATION 状态下机械参数锁定逻辑） | `data/panel_settings.htm` | +200 行 |
 | P2.7 | `panel_settings.htm` PID tab 含 9 字段 + 三图 + 窗口 + 暂停 + 复位积分 | `data/panel_settings.htm` | +250 行 |
 | P2.8 | `style.css` 加滑块/徽章/曲线容器样式 | `data/style.css` | ~30 行 |
-| P2.9 | Native 单测 | `test/native/test_trace.cpp` | ~150 行 |
+| P2.9 | Native 单测：trace + state(CALIBRATION 自循环) | `test/native/test_trace.cpp`, `test/test_state/` | ~170 行 |
 
 **总估 diff：** ~960 行 + 43 KB 静态资源。
 
