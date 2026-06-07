@@ -201,3 +201,22 @@ input[type="file"] { margin-right: 8px; color: #e0e0e0; }
 
 .action-row { display: flex; gap: 8px; margin-bottom: 12px; }
 .placeholder { color: #888; font-style: italic; padding: 24px; text-align: center; background: #222; border-radius: 4px; }
+
+/* === 日志面板 === */
+.log-toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.log-toolbar select, .log-toolbar input[type="checkbox"] { font-size: 14px; }
+.log-status { color: #888; font-size: 13px; margin-left: auto; }
+.log-pre {
+    font-family: "Cascadia Code", "Fira Code", monospace;
+    font-size: 12px;
+    line-height: 1.4;
+    background: #0d0d1a;
+    border: 1px solid #0f3460;
+    border-radius: 4px;
+    padding: 12px;
+    height: calc(100vh - 240px);
+    overflow: auto;
+    white-space: pre;
+    color: #e0e0e0;
+    margin-top: 12px;
+}

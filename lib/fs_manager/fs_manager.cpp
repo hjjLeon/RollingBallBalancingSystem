@@ -83,6 +83,13 @@ bool fs_exists(const char* path) {
     return stat(full.c_str(), &st) == 0;
 }
 
+size_t fs_size(const char* path) {
+    String full = make_path(path);
+    struct stat st;
+    if (stat(full.c_str(), &st) != 0) return 0;
+    return (size_t)st.st_size;
+}
+
 size_t fs_used() {
     std::vector<FsEntry> files;
     if (!fs_list(files)) return 0;
@@ -155,6 +162,14 @@ bool fs_delete(const char* path) {
 
 bool fs_exists(const char* path) {
     return LittleFS.exists(path);
+}
+
+size_t fs_size(const char* path) {
+    File f = LittleFS.open(path, "r");
+    if (!f) return 0;
+    size_t s = f.size();
+    f.close();
+    return s;
 }
 
 size_t fs_used() {

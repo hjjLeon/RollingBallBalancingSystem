@@ -16,6 +16,7 @@
 #include <freertos/task.h>
 #include "bundle_format.h"
 #include "runtime_config.h"
+#include "log.h"
 
 // === CPU 使用率跟踪（idle hook 方式） ===
 static volatile unsigned long idle_tick_core0 = 0;
@@ -103,6 +104,25 @@ static void collect_sysinfo(JsonDocument& doc) {
     // 固件
     doc["version"] = FW_VERSION;
     doc["built"] = __DATE__ " " __TIME__;
+
+    // 前端版本: 从 LittleFS 上的 /version.json 读, 字段为 { "version": "1.1.2-20260607-140000" }
+    // bundle_firmware.py 在每次构建时自动注入构建时间戳, 方便用户
+    // 验证前端是否真的跟着新固件 OTA 升级了 (而不是旧的)。
+    if (fs_exists("/version.json")) {
+        String v = fs_read("/version.json");
+        if (v.length() > 0) {
+            // 用 ArduinoJson 解析
+            StaticJsonDocument<128> vdoc;
+            if (deserializeJson(vdoc, v) == DeserializationError::Ok) {
+                if (vdoc["version"].is<const char*>()) {
+                    doc["web_version"] = vdoc["version"].as<const char*>();
+                }
+            }
+        }
+    }
+    if (!doc["web_version"].is<const char*>()) {
+        doc["web_version"] = nullptr;  // JSON null — version.json 不存在
+    }
 
     // CPU
     esp_chip_info_t chip;
@@ -476,6 +496,15 @@ static void handle_api_ota_update(WebServer& server) {
             // 并在每个 chunk 写完后 yield 一次, 让 IDLE0 喂狗。
             const size_t OTA_FS_CHUNK_MAX = 4096;  // 一个 flash sector
             while (remaining > 0) {
+                // 提前退出: fw+fs 已全部写完, 客户端可能继续发送尾随字节
+                // (curl --keepalive / 浏览器重试等), 直接忽略, 等待 UPLOAD_FILE_END
+                // 调用 Update.end(true) 收尾。避免 remaining>0 时的死循环 yield。
+                if (g_payload_consumed >= g_fw_size + g_fs_size) {
+                    Serial.printf("[ota] payload complete at %u bytes, ignoring remaining %u\n",
+                                  (unsigned)g_payload_consumed, (unsigned)remaining);
+                    remaining = 0;
+                    break;
+                }
                 if (g_payload_consumed < g_fw_size) {
                     // 仍在 fw 区
                     size_t in_fw = g_fw_size - g_payload_consumed;
@@ -656,6 +685,78 @@ static void handle_api_config_revert(WebServer& server) {
     server.send(200, "application/json", "{\"ok\":true,\"dirty\":false}");
 }
 
+// === 日志 API ===
+static void handle_api_logs_content(WebServer& server) {
+    if (!fs_exists(LOG_FILE_PATH)) {
+        server.send(404, "application/json", "{\"error\":\"no log file\"}");
+        return;
+    }
+    String body = fs_read(LOG_FILE_PATH);
+    server.send(200, "text/plain", body);
+}
+
+static void handle_api_logs_download(WebServer& server) {
+    if (!fs_exists(LOG_FILE_PATH)) {
+        server.send(404, "application/json", "{\"ok\":false,\"error\":\"no log file\"}");
+        return;
+    }
+    String body = fs_read(LOG_FILE_PATH);
+    server.sendHeader("Content-Disposition",
+                      "attachment; filename=\"" LOG_FILE_NAME "\"");
+    server.send(200, "application/octet-stream", body);
+}
+
+static void handle_api_logs_clear(WebServer& server) {
+    // log_clear 内部已处理 flush → delete → create 顺序
+    log_clear();
+    server.send(200, "application/json", "{\"ok\":true}");
+}
+
+static void handle_api_logs_level_get(WebServer& server) {
+    LogLevel l = log_get_level();
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"level\":\"%s\",\"value\":%d}", log_level_str(l), (int)l);
+    server.send(200, "application/json", buf);
+}
+
+static void handle_api_logs_level_post(WebServer& server) {
+    String lvl = server.arg("level");
+    if (lvl.length() == 0 && server.hasArg("plain")) {
+        StaticJsonDocument<64> doc;
+        if (deserializeJson(doc, server.arg("plain"))) {
+            server.send(400, "application/json", "{\"error\":\"bad json\"}");
+            return;
+        }
+        lvl = doc["level"].as<String>();
+    }
+    LogLevel new_lvl;
+    if      (lvl == "DEBUG") new_lvl = LOG_DEBUG;
+    else if (lvl == "INFO")  new_lvl = LOG_INFO;
+    else if (lvl == "WARN")  new_lvl = LOG_WARN;
+    else if (lvl == "ERROR") new_lvl = LOG_ERROR;
+    else { server.send(400, "application/json", "{\"error\":\"bad level\"}"); return; }
+    log_set_level(new_lvl);
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"level\":\"%s\"}", log_level_str(new_lvl));
+    server.send(200, "application/json", buf);
+}
+
+static void handle_api_fs_download(WebServer& server) {
+    String fname = server.arg("f");
+    if (fname.length() == 0 || fname.indexOf('/') >= 0 || fname.indexOf("..") >= 0) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad filename\"}");
+        return;
+    }
+    String path = "/" + fname;
+    if (!fs_exists(path.c_str())) {
+        server.send(404, "application/json", "{\"ok\":false,\"error\":\"not found\"}");
+        return;
+    }
+    String body = fs_read(path.c_str());
+    server.sendHeader("Content-Disposition", "attachment; filename=\"" + fname + "\"");
+    server.send(200, "application/octet-stream", body);
+}
+
 // --- 统一注册 ---
 void web_api_register(WebServer& server) {
     server.on("/api/sysinfo", HTTP_GET, [&server]() {
@@ -701,4 +802,10 @@ void web_api_register(WebServer& server) {
     server.on("/api/config/save",   HTTP_POST, [&server](){ handle_api_config_save(server); });
     server.on("/api/config/reset",  HTTP_POST, [&server](){ handle_api_config_reset(server); });
     server.on("/api/config/revert", HTTP_POST, [&server](){ handle_api_config_revert(server); });
+    server.on("/api/logs/content", HTTP_GET, [&server]() { handle_api_logs_content(server); });
+    server.on("/api/logs/download", HTTP_GET, [&server]() { handle_api_logs_download(server); });
+    server.on("/api/logs/clear", HTTP_POST, [&server]() { handle_api_logs_clear(server); });
+    server.on("/api/logs/level", HTTP_GET, [&server]() { handle_api_logs_level_get(server); });
+    server.on("/api/logs/level", HTTP_POST, [&server]() { handle_api_logs_level_post(server); });
+    server.on("/api/fs/download", HTTP_GET, [&server]() { handle_api_fs_download(server); });
 }

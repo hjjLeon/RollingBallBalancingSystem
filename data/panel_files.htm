@@ -2,6 +2,7 @@
 <meta charset="UTF-8">
 <link rel="stylesheet" href="/style.css">
 <script src="/upload.js"></script>
+<script src="/download.js"></script>
 <div class="panel">
 <h2>文件管理</h2>
 <div class="upload-zone">
@@ -21,7 +22,10 @@ function loadFiles() {
         tbody.innerHTML = '';
         files.forEach(function(f) {
             var size = f.size < 1024 ? f.size + ' B' : (f.size / 1024).toFixed(1) + ' KB';
-            tbody.innerHTML += '<tr><td>' + f.name + '</td><td>' + size + '</td><td><button class="btn btn-danger" onclick="deleteFile(\'' + f.name + '\')">删除</button></td></tr>';
+            tbody.innerHTML += '<tr><td>' + f.name + '</td><td>' + size + '</td><td>' +
+    '<button class="btn" onclick="triggerDownload({url:\'/api/fs/download?f=' + encodeURIComponent(f.name) + '\', filename:\'' + f.name + '\'})">下载</button> ' +
+    '<button class="btn btn-danger" onclick="deleteFile(\'' + f.name + '\')">删除</button>' +
+    '</td></tr>';
         });
     });
 }
