@@ -40,9 +40,20 @@ void test_rc_init_bootstraps_when_missing() {
     // TEST_ASSERT_TRUE(fs_exists("/config.json"));
 }
 
+void test_merge_clamps_out_of_range() {
+    JsonDocument doc;
+    doc["ctrl"]["kp_x"] = 99.0;       // > 50
+    doc["geom"]["theta0_deg"] = 200.0;  // > 120 (用 .0 强制 double，is<double>() 才为真)
+    config_t out = baked_in_from_macros();
+    apply_json_to_config(doc.as<JsonObject>(), out);   // 暴露给测试
+    TEST_ASSERT_EQUAL_DOUBLE(50.0, out.ctrl.kp_x);
+    TEST_ASSERT_EQUAL_DOUBLE(120.0, out.geom.theta0_deg);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_baked_in_matches_macros);
     RUN_TEST(test_rc_init_bootstraps_when_missing);
+    RUN_TEST(test_merge_clamps_out_of_range);
     return UNITY_END();
 }

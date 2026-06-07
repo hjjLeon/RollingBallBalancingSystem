@@ -30,6 +30,9 @@ struct config_t {
 // 静态方法式 helper：从 config.h 宏生成默认 config_t（也供测试用）
 config_t baked_in_from_macros();
 
+// 把 JSON 对象里存在的字段 clamp 后写到 cfg（供 rc_set_from_json 和测试用）
+void apply_json_to_config(const JsonObject& j, config_t& cfg);
+
 // 启动调用，加载 /config.json 或注入默认
 void rc_init();
 

@@ -2,6 +2,28 @@
 #include "config.h"
 #include "fs_manager.h"
 
+// === 合法范围表（见 spec §3.5）===
+struct range_d { double min, max; };
+struct range_u { uint32_t min, max; };
+
+static constexpr range_d R_R_PLATE   = {10, 200};
+static constexpr range_d R_R_ARM     = {1, 50};
+static constexpr range_d R_L_LINK    = {5, 100};
+static constexpr range_d R_THETA0    = {60, 120};
+static constexpr range_d R_KP        = {0, 50};
+static constexpr range_d R_KI        = {0, 10};
+static constexpr range_d R_KD        = {0, 5};
+static constexpr range_d R_OUT_RAD   = {-0.5, 0.5};
+static constexpr range_d R_LPF       = {0, 1};
+static constexpr range_u R_FRAMES_OB = {1, 60};
+static constexpr range_u R_FRAMES_NB = {1, 60};
+static constexpr range_d R_DECAY_PF  = {0, 1};
+static constexpr range_u R_DECAY_CF  = {0, 30};
+static constexpr range_d R_FAULT_R   = {1.0, 2.0};
+static constexpr range_u R_FRAMES_RC = {1, 30};
+
+template<typename T> static T clamp_(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
 #ifdef PIO_UNIT_TESTING
   #include <mutex>
   static std::mutex g_mtx;
@@ -63,4 +85,33 @@ config_t baked_in_from_macros() {
     d.state.fault_radius_norm = STATE_FAULT_RADIUS_NORM;
     d.state.frames_recover = STATE_FRAMES_RECOVER;
     return d;
+}
+
+// 把 JSON 对象里存在的字段 clamp 后写到 cfg；缺失字段不动；类型错忽略
+void apply_json_to_config(const JsonObject& j, config_t& cfg) {
+    if (auto g = j["geom"].as<JsonObject>()) {
+        if (g["r_plate_mm"].is<double>()) cfg.geom.r_plate_mm = clamp_<double>(g["r_plate_mm"], R_R_PLATE.min, R_R_PLATE.max);
+        if (g["r_arm_mm"].is<double>())   cfg.geom.r_arm_mm   = clamp_<double>(g["r_arm_mm"], R_R_ARM.min, R_R_ARM.max);
+        if (g["l_link_mm"].is<double>())  cfg.geom.l_link_mm  = clamp_<double>(g["l_link_mm"], R_L_LINK.min, R_L_LINK.max);
+        if (g["theta0_deg"].is<double>()) cfg.geom.theta0_deg = clamp_<double>(g["theta0_deg"], R_THETA0.min, R_THETA0.max);
+    }
+    if (auto c = j["ctrl"].as<JsonObject>()) {
+        if (c["kp_x"].is<double>()) cfg.ctrl.kp_x = clamp_<double>(c["kp_x"], R_KP.min, R_KP.max);
+        if (c["ki_x"].is<double>()) cfg.ctrl.ki_x = clamp_<double>(c["ki_x"], R_KI.min, R_KI.max);
+        if (c["kd_x"].is<double>()) cfg.ctrl.kd_x = clamp_<double>(c["kd_x"], R_KD.min, R_KD.max);
+        if (c["kp_y"].is<double>()) cfg.ctrl.kp_y = clamp_<double>(c["kp_y"], R_KP.min, R_KP.max);
+        if (c["ki_y"].is<double>()) cfg.ctrl.ki_y = clamp_<double>(c["ki_y"], R_KI.min, R_KI.max);
+        if (c["kd_y"].is<double>()) cfg.ctrl.kd_y = clamp_<double>(c["kd_y"], R_KD.min, R_KD.max);
+        if (c["out_min_rad"].is<double>()) cfg.ctrl.out_min_rad = clamp_<double>(c["out_min_rad"], R_OUT_RAD.min, R_OUT_RAD.max);
+        if (c["out_max_rad"].is<double>()) cfg.ctrl.out_max_rad = clamp_<double>(c["out_max_rad"], R_OUT_RAD.min, R_OUT_RAD.max);
+        if (c["deriv_lpf_alpha"].is<double>()) cfg.ctrl.deriv_lpf_alpha = clamp_<double>(c["deriv_lpf_alpha"], R_LPF.min, R_LPF.max);
+    }
+    if (auto s = j["state"].as<JsonObject>()) {
+        if (s["frames_out_of_bounds"].is<uint32_t>()) cfg.state.frames_out_of_bounds = clamp_<uint32_t>(s["frames_out_of_bounds"], R_FRAMES_OB.min, R_FRAMES_OB.max);
+        if (s["frames_no_ball"].is<uint32_t>()) cfg.state.frames_no_ball = clamp_<uint32_t>(s["frames_no_ball"], R_FRAMES_NB.min, R_FRAMES_NB.max);
+        if (s["decay_per_frame"].is<double>()) cfg.state.decay_per_frame = clamp_<double>(s["decay_per_frame"], R_DECAY_PF.min, R_DECAY_PF.max);
+        if (s["decay_cap_frames"].is<uint32_t>()) cfg.state.decay_cap_frames = clamp_<uint32_t>(s["decay_cap_frames"], R_DECAY_CF.min, R_DECAY_CF.max);
+        if (s["fault_radius_norm"].is<double>()) cfg.state.fault_radius_norm = clamp_<double>(s["fault_radius_norm"], R_FAULT_R.min, R_FAULT_R.max);
+        if (s["frames_recover"].is<uint32_t>()) cfg.state.frames_recover = clamp_<uint32_t>(s["frames_recover"], R_FRAMES_RC.min, R_FRAMES_RC.max);
+    }
 }
