@@ -95,6 +95,16 @@ size_t fs_total() {
     return 1024 * 1024;  // 1MB placeholder for native
 }
 
+bool fs_write_string(const char* path, const String& contents) {
+    return fs_write(path, (const uint8_t*)contents.c_str(), contents.length());
+}
+
+bool fs_rename(const char* from, const char* to) {
+    String full_from = make_path(from);
+    String full_to = make_path(to);
+    return rename(full_from.c_str(), full_to.c_str()) == 0;
+}
+
 #else
 // ESP32 backend: LittleFS
 #include <LittleFS.h>
@@ -153,5 +163,17 @@ size_t fs_used() {
 
 size_t fs_total() {
     return LittleFS.totalBytes();
+}
+
+bool fs_write_string(const char* path, const String& contents) {
+    File f = LittleFS.open(path, "w");
+    if (!f) return false;
+    size_t n = f.write((const uint8_t*)contents.c_str(), contents.length());
+    f.close();
+    return n == contents.length();
+}
+
+bool fs_rename(const char* from, const char* to) {
+    return LittleFS.rename(from, to);
 }
 #endif
