@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/lib/uPlot.min.css">
+<script src="/lib/uPlot.iife.min.js"></script>
 
 <div class="settings-root">
   <div class="settings-topbar">
@@ -68,9 +70,60 @@
     </div>
   </div>
 
-  <!-- PID tab（PR 2 填充） -->
+  <!-- PID tab —— PR 2 完整 -->
   <div class="tab-pane hidden" data-pane="pid">
-    <p class="placeholder">PR 2 实现：9 项 CTRL 参数 + 三图曲线 + 暂停 + 窗口切换 + 复位积分</p>
+    <h3>PID 参数</h3>
+    <table class="cfg-table">
+        <tr><th></th><th>X 轴</th><th>Y 轴</th><th></th></tr>
+        <tr><th>KP</th>
+            <td><input type="number" step="0.1" data-path="ctrl.kp_x"></td>
+            <td><input type="number" step="0.1" data-path="ctrl.kp_y"></td>
+            <td class="range">(0–50)</td></tr>
+        <tr><th>KI</th>
+            <td><input type="number" step="0.01" data-path="ctrl.ki_x"></td>
+            <td><input type="number" step="0.01" data-path="ctrl.ki_y"></td>
+            <td class="range">(0–10)</td></tr>
+        <tr><th>KD</th>
+            <td><input type="number" step="0.01" data-path="ctrl.kd_x"></td>
+            <td><input type="number" step="0.01" data-path="ctrl.kd_y"></td>
+            <td class="range">(0–5)</td></tr>
+        <tr><th>输出限幅 ±α (rad)</th>
+            <td colspan="2">
+                <input type="number" step="0.01" data-path="ctrl.out_min_rad" style="width:80px"> ~
+                <input type="number" step="0.01" data-path="ctrl.out_max_rad" style="width:80px">
+            </td>
+            <td class="range">(-0.5–0.5)</td></tr>
+        <tr><th>D 滤波 α</th>
+            <td colspan="2"><input type="number" step="0.01" data-path="ctrl.deriv_lpf_alpha"></td>
+            <td class="range">(0–1)</td></tr>
+    </table>
+
+    <div class="action-row">
+        <button id="btn-pid-reset-i" class="btn" disabled title="仅 BALANCE 时可用">复位积分 (I=0)</button>
+    </div>
+
+    <h3>曲线
+        <select id="trace-window">
+            <option value="2">2s</option>
+            <option value="5" selected>5s</option>
+            <option value="15">15s</option>
+            <option value="30">30s</option>
+        </select>
+        <button id="btn-trace-pause" class="btn">⏸ 暂停</button>
+    </h3>
+
+    <div class="chart-block">
+        <div class="chart-title">球位置 (归一化 ±1)</div>
+        <div id="chart-pos"></div>
+    </div>
+    <div class="chart-block">
+        <div class="chart-title">PID 输出 α (rad)</div>
+        <div id="chart-alpha"></div>
+    </div>
+    <div class="chart-block">
+        <div class="chart-title">舵机角度 (°)</div>
+        <div id="chart-servo"></div>
+    </div>
   </div>
 
   <!-- 系统 tab —— PR 1 完整 -->
@@ -304,4 +357,110 @@ $('#btn-calib-center').onclick = () => {
     });
     sendServoTest();
 };
+
+// === PID 曲线 ===
+const traceBuf = [];      // [{t, x, y, ax, ay, s0, s1, s2}, ...]
+let lastSeq = 0;
+let tracePaused = false;
+let traceWindowSec = 5;
+let tracePullTimer = null;
+let charts = { pos: null, alpha: null, servo: null };
+
+function makeChart(elId, fields, colors, yRange) {
+    const opts = {
+        width: $('#'+elId).clientWidth || 600,
+        height: 130,
+        scales: { x: { time: false }, y: yRange ? { auto: false, range: yRange } : { auto: true } },
+        series: [
+            { label: 't (ms)' },
+            ...fields.map((f, i) => ({ label: f, stroke: colors[i], width: 1.5 }))
+        ],
+        axes: [
+            { space: 60 },
+            { space: 30 }
+        ],
+        cursor: { show: false }
+    };
+    return new uPlot(opts, [[],...fields.map(()=>[])], $('#'+elId));
+}
+
+function initCharts() {
+    if (charts.pos) return;
+    // yRange 注：α 限幅按 spec 可达 ±0.5，position 归一化通常 ±1（超界 ~1.3 入 FAULT），舵机用 auto
+    charts.pos   = makeChart('chart-pos',   ['x','y'],         ['#16a085','#27ae60'], [-1.5,1.5]);
+    charts.alpha = makeChart('chart-alpha', ['αX','αY'],       ['#3498db','#2c3e50'], [-0.55,0.55]);
+    charts.servo = makeChart('chart-servo', ['S0','S1','S2'],  ['#e74c3c','#f39c12','#9b59b6'], null);
+}
+
+function pruneBuf() {
+    if (!traceBuf.length) return;
+    const cutoff = traceBuf[traceBuf.length-1].t - traceWindowSec * 1000 * 1.1;
+    while (traceBuf.length && traceBuf[0].t < cutoff) traceBuf.shift();
+}
+
+function redrawCharts() {
+    if (!traceBuf.length) return;
+    const ts = traceBuf.map(s => s.t);
+    charts.pos.setData([ts, traceBuf.map(s=>s.x), traceBuf.map(s=>s.y)]);
+    charts.alpha.setData([ts, traceBuf.map(s=>s.ax), traceBuf.map(s=>s.ay)]);
+    charts.servo.setData([ts, traceBuf.map(s=>s.s0), traceBuf.map(s=>s.s1), traceBuf.map(s=>s.s2)]);
+}
+
+function fetchTrace(n) {
+    return fetch('/api/trace?n=' + n).then(r => r.json()).then(j => {
+        const fresh = j.samples.filter(row => row[0] > lastSeq);
+        fresh.forEach(row => {
+            traceBuf.push({ t: row[0], state: row[1], x: row[2], y: row[3], ax: row[4], ay: row[5], s0: row[6], s1: row[7], s2: row[8] });
+        });
+        if (fresh.length) lastSeq = fresh[fresh.length-1][0];
+        pruneBuf();
+        redrawCharts();
+    });
+}
+
+function startTracePolling() {
+    initCharts();
+    // 初始填满
+    fetchTrace(traceWindowSec * 30);
+    if (tracePullTimer) clearInterval(tracePullTimer);
+    tracePullTimer = setInterval(() => {
+        if (!tracePaused) fetchTrace(35);
+    }, 1000);
+}
+
+function stopTracePolling() {
+    if (tracePullTimer) { clearInterval(tracePullTimer); tracePullTimer = null; }
+}
+
+// 切到 PID tab 时启动；离开时停止
+$$('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        if (btn.dataset.tab === 'pid') startTracePolling();
+        else stopTracePolling();
+    });
+});
+
+$('#trace-window').onchange = () => {
+    traceWindowSec = parseFloat($('#trace-window').value);
+    if (!tracePaused) fetchTrace(traceWindowSec * 30);
+};
+
+$('#btn-trace-pause').onclick = () => {
+    tracePaused = !tracePaused;
+    $('#btn-trace-pause').textContent = tracePaused ? '▶ 继续' : '⏸ 暂停';
+    if (!tracePaused) fetchTrace(35);
+};
+
+$('#btn-pid-reset-i').onclick = () => {
+    fetch('/api/pid/reset_i', {method:'POST'}).then(r => r.json()).then(j => {
+        if (!j.ok) alert('复位失败：' + j.error);
+    });
+};
+
+// 根据 state 启停 reset_i 按钮（用 /api/status 轮询）
+setInterval(() => {
+    fetch('/api/status').then(r => r.json()).then(s => {
+        $('#btn-pid-reset-i').disabled = (s.state !== 'BALANCE');
+    });
+}, 1000);
 </script>
