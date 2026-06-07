@@ -99,6 +99,26 @@ void test_long_line(void) {
     TEST_ASSERT_EQUAL('\n', c[sz - 1]);
 }
 
+void test_set_level_persists(void) {
+    log_native_reset_all();
+    log_set_level(LOG_DEBUG);
+    // set_level 异步落 NVS,触发 flush 落盘
+    log_native_flush_now();
+    // 验证 NVS 已被写
+    uint8_t v = log_native_nvs_get("log", "level");
+    TEST_ASSERT_EQUAL_HEX8((uint8_t)LOG_DEBUG, v);
+    TEST_ASSERT_EQUAL(LOG_DEBUG, log_get_level());
+}
+
+void test_nvs_default(void) {
+    log_native_reset_all();
+    // NVS 初始空
+    TEST_ASSERT_FALSE(log_native_nvs_has("log", "level"));
+    // log_init 时应读到 LOG_LEVEL_DEFAULT
+    log_init();
+    TEST_ASSERT_EQUAL(LOG_INFO, log_get_level());  // 默认 INFO
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
@@ -106,5 +126,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_ring_drain);
     RUN_TEST(test_ring_overflow);
     RUN_TEST(test_long_line);
+    RUN_TEST(test_set_level_persists);
+    RUN_TEST(test_nvs_default);
     return UNITY_END();
 }

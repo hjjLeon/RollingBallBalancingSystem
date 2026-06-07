@@ -116,8 +116,20 @@ const char* log_level_str(LogLevel l) {
 void log_init() {
     if (g_log_initialized) return;
     g_log_initialized = true;
-    // TODO: 后续 task 补完整 init
-    g_log_threshold = LOG_INFO;  // 占位
+
+    if (!log_native_fs_exists("/log.txt")) {
+        // 模拟 fs_write(path, "", 0) — 创建空文件
+        std::lock_guard<std::mutex> lock(g_mock_mux);
+        g_mock_fs["/log.txt"] = "";
+        g_mock_fs_write_count++;
+    }
+
+    uint8_t v = log_native_nvs_get("log", "level");
+    if (v > LOG_ERROR) {
+        g_log_threshold = LOG_INFO;  // = LOG_LEVEL_DEFAULT
+    } else {
+        g_log_threshold = (LogLevel)v;
+    }
 }
 
 void log_emit(LogLevel lvl, const char* module, const char* fmt, ...) {
@@ -164,6 +176,13 @@ void log_set_level(LogLevel l) {
 }
 
 void log_native_flush_now() {
+    // 先处理 NVS pending
+    if (g_nvs_pending) {
+        std::lock_guard<std::mutex> lock(g_mock_mux);
+        g_mock_nvs[{"log", "level"}] = (uint8_t)g_nvs_pending_value;
+        g_nvs_pending = false;
+    }
+
     char tmp[sizeof(g_ring)];
     size_t n;
     {
@@ -175,9 +194,8 @@ void log_native_flush_now() {
         g_ring_head = 0;
         g_ring_used = 0;
     }
-    if (n == 0) return;
+    if (n == 0 && !g_nvs_pending) return;
 
-    // append
     {
         std::lock_guard<std::mutex> lock(g_mock_mux);
         std::string& s = g_mock_fs["/log.txt"];
