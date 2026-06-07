@@ -10,11 +10,15 @@ const char* state_name(SystemState s) {
         case SystemState::BALANCE: return "BALANCE";
         case SystemState::FAULT: return "FAULT";
         case SystemState::NO_BALL: return "NO_BALL";
+        case SystemState::CALIBRATION: return "CALIBRATION";
     }
     return "?";
 }
 
 SystemState state_transition(SystemState current, const StateInput& in) {
+    // === CALIBRATION 是吸收态，只能由外部 API 退出 ===
+    if (current == SystemState::CALIBRATION) return SystemState::CALIBRATION;
+
     switch (current) {
         case SystemState::INIT:
             return in.ball_found ? SystemState::WARMUP : SystemState::INIT;
