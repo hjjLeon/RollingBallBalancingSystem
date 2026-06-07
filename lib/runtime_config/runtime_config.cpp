@@ -1,6 +1,7 @@
 #include "runtime_config.h"
 #include "config.h"
 #include "fs_manager.h"
+#include <cstring>
 
 // === 合法范围表（见 spec §3.5）===
 struct range_d { double min, max; };
@@ -73,12 +74,71 @@ void rc_init() {
     { LOCK; g_runtime = merged; g_saved = merged; }
 }
 config_t rc_get_snapshot() { LOCK; return g_runtime; }
-bool rc_set_from_json(const JsonObject&) { return false; /* TODO Task 7 */ }
-bool rc_save_to_fs() { return false; /* TODO Task 7 */ }
-bool rc_reset_to_defaults() { return false; /* TODO Task 7 */ }
-bool rc_revert_to_saved() { return false; /* TODO Task 7 */ }
-bool rc_is_dirty() { return false; /* TODO Task 7 */ }
-JsonDocument rc_to_json() { return JsonDocument(); /* TODO Task 7 */ }
+
+// 前向声明：避免 rc_save_to_fs / rc_to_json 在定义点之前引用
+static JsonDocument to_json_locked();
+
+bool rc_set_from_json(const JsonObject& patch) {
+    LOCK;
+    apply_json_to_config(patch, g_runtime);
+    return true;
+}
+
+bool rc_save_to_fs() {
+    JsonDocument doc;
+    { LOCK; doc = to_json_locked(); }
+    String out;
+    serializeJson(doc, out);
+    bool ok = fs_write_string("/config.json", out);
+    if (ok) { LOCK; g_saved = g_runtime; }
+    return ok;
+}
+
+bool rc_reset_to_defaults() {
+    LOCK; g_runtime = baked_in_from_macros();
+    return true;
+}
+
+bool rc_revert_to_saved() {
+    LOCK; g_runtime = g_saved;
+    return true;
+}
+
+bool rc_is_dirty() {
+    LOCK;
+    // 简单字节级 memcmp 即可，因为 struct 是 POD
+    return memcmp(&g_runtime, &g_saved, sizeof(config_t)) != 0;
+}
+
+JsonDocument rc_to_json() {
+    LOCK;
+    return to_json_locked();
+}
+
+// 内部 helper：假定调用者已持锁，不抢锁（避免 rc_save_to_fs → to_json 时的重入死锁）
+static JsonDocument to_json_locked() {
+    JsonDocument doc;
+    doc["version"] = 1;
+    auto g = doc["geom"].to<JsonObject>();
+    g["r_plate_mm"] = g_runtime.geom.r_plate_mm;
+    g["r_arm_mm"]   = g_runtime.geom.r_arm_mm;
+    g["l_link_mm"]  = g_runtime.geom.l_link_mm;
+    g["theta0_deg"] = g_runtime.geom.theta0_deg;
+    auto c = doc["ctrl"].to<JsonObject>();
+    c["kp_x"] = g_runtime.ctrl.kp_x; c["ki_x"] = g_runtime.ctrl.ki_x; c["kd_x"] = g_runtime.ctrl.kd_x;
+    c["kp_y"] = g_runtime.ctrl.kp_y; c["ki_y"] = g_runtime.ctrl.ki_y; c["kd_y"] = g_runtime.ctrl.kd_y;
+    c["out_min_rad"] = g_runtime.ctrl.out_min_rad;
+    c["out_max_rad"] = g_runtime.ctrl.out_max_rad;
+    c["deriv_lpf_alpha"] = g_runtime.ctrl.deriv_lpf_alpha;
+    auto s = doc["state"].to<JsonObject>();
+    s["frames_out_of_bounds"] = g_runtime.state.frames_out_of_bounds;
+    s["frames_no_ball"]       = g_runtime.state.frames_no_ball;
+    s["decay_per_frame"]      = g_runtime.state.decay_per_frame;
+    s["decay_cap_frames"]     = g_runtime.state.decay_cap_frames;
+    s["fault_radius_norm"]    = g_runtime.state.fault_radius_norm;
+    s["frames_recover"]       = g_runtime.state.frames_recover;
+    return doc;
+}
 
 // === Task 3: baked-in 默认值映射 ===
 // 从 src/config.h 宏派生 config_t，作为 runtime 初始化的"源真值"

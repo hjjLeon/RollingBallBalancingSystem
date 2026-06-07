@@ -73,6 +73,50 @@ void test_rc_init_treats_missing_version_as_v1() {
     TEST_ASSERT_EQUAL_DOUBLE(0.3, rc_get_snapshot().ctrl.ki_x);
 }
 
+void test_rc_set_then_save_roundtrip() {
+    rc_init();
+    JsonDocument patch; patch["ctrl"]["kp_x"] = 7.7;
+    rc_set_from_json(patch.as<JsonObject>());
+    TEST_ASSERT_EQUAL_DOUBLE(7.7, rc_get_snapshot().ctrl.kp_x);
+    TEST_ASSERT_TRUE(rc_is_dirty());
+    rc_save_to_fs();
+    TEST_ASSERT_FALSE(rc_is_dirty());
+    // 重新 load
+    rc_init();
+    TEST_ASSERT_EQUAL_DOUBLE(7.7, rc_get_snapshot().ctrl.kp_x);
+}
+
+void test_rc_revert_drops_unsaved() {
+    rc_init();
+    JsonDocument patch; patch["ctrl"]["kp_x"] = 7.7;
+    rc_set_from_json(patch.as<JsonObject>());
+    rc_revert_to_saved();
+    TEST_ASSERT_EQUAL_DOUBLE(CTRL_KP_X, rc_get_snapshot().ctrl.kp_x);
+    TEST_ASSERT_FALSE(rc_is_dirty());
+}
+
+void test_rc_reset_to_defaults_marks_dirty() {
+    rc_init();
+    rc_reset_to_defaults();
+    // runtime 是默认，saved 仍是 saved（启动后等于 defaults，所以这里 dirty=false）
+    // 改成：保存 saved 为非默认，再 reset，验证 dirty
+    JsonDocument patch; patch["ctrl"]["kp_x"] = 7.7;
+    rc_set_from_json(patch.as<JsonObject>());
+    rc_save_to_fs();
+    rc_reset_to_defaults();
+    TEST_ASSERT_TRUE(rc_is_dirty());
+    TEST_ASSERT_EQUAL_DOUBLE(CTRL_KP_X, rc_get_snapshot().ctrl.kp_x);
+}
+
+void test_rc_to_json_completeness() {
+    rc_init();
+    JsonDocument doc = rc_to_json();
+    TEST_ASSERT_EQUAL_INT(1, doc["version"].as<int>());
+    TEST_ASSERT_TRUE(doc["geom"]["r_plate_mm"].is<double>());
+    TEST_ASSERT_TRUE(doc["ctrl"]["kp_x"].is<double>());
+    TEST_ASSERT_TRUE(doc["state"]["frames_out_of_bounds"].is<uint32_t>());
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_baked_in_matches_macros);
@@ -81,5 +125,9 @@ int main(int, char**) {
     RUN_TEST(test_rc_init_loads_well_formed);
     RUN_TEST(test_rc_init_handles_corrupt_json);
     RUN_TEST(test_rc_init_treats_missing_version_as_v1);
+    RUN_TEST(test_rc_set_then_save_roundtrip);
+    RUN_TEST(test_rc_revert_drops_unsaved);
+    RUN_TEST(test_rc_reset_to_defaults_marks_dirty);
+    RUN_TEST(test_rc_to_json_completeness);
     return UNITY_END();
 }
