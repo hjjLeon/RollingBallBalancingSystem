@@ -697,9 +697,10 @@ Expected: 上传成功,设备自动重启
 - [ ] **Step 9.3: 串口核对（首次启动，QVGA 默认）**
 
 Run: 串口 monitor (PlatformIO 监视器或串口工具)
-Expected: 
-- `[main] camera_init OK (无明确日志, 走 OK 路径)` — 现版本 `camera_init` 不打成功日志,只看是否进入下一步
-- 大约 1s 后看到串口打印的 `INIT/WARMUP/BALANCE` 状态行
+Expected:
+- 启动 2s 内**没有** `CAMERA INIT FAILED` 字样（`camera_init` 失败才会打这条）
+- 大约 1s 后开始看到 task_debug_entry 的 5Hz 状态行(`1234 BALANCE x=...` 之类)
+- 没有 reboot loop（说明 `vTaskDelay` 死循环分支没进入）
 
 - [ ] **Step 9.4: 浏览器核对 fps / resolution**
 
