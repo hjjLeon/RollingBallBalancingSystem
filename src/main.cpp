@@ -12,6 +12,7 @@ void loop() {}
 #include "config.h"
 #include <esp_task_wdt.h>
 #include "fs_manager.h"
+#include "log.h"
 
 void setup() {
     Serial.begin(115200);
@@ -23,6 +24,8 @@ void setup() {
     } else {
         Serial.printf("LittleFS OK, used=%u total=%u\n", fs_used(), fs_total());
     }
+
+    log_init();
 
     servo_driver_init();
     if (camera_init() != 0) {
