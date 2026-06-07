@@ -78,15 +78,15 @@ static void handle_upload_js() {
 }
 
 // --- /lib/* 通配路由（uPlot 等 vendor 资源） ---
-// 把请求路径 /lib/foo.css 映射到 LittleFS 上的 /foo.css
+// mklittlefs 把 /lib/ 当真子目录存文件，所以原样传 server.uri() 即可
 static void handle_lib_assets() {
     String path = server.uri();   // e.g. "/lib/uPlot.min.css"
     if (!path.startsWith("/lib/")) {
         server.send(404, "text/plain", "Not Found");
         return;
     }
-    String fs_path = "/" + path.substring(5);  // strip "/lib/"
-    serve_static_file(fs_path.c_str());
+    // 路径原样查 fs（mklittlefs 写 image 时已把 /lib/uPlot.* 作为 flat 路径）
+    serve_static_file(path.c_str());
 }
 
 // --- MJPEG 流（保持现有实现） ---
