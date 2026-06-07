@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="/style.css">
+
+<div class="settings-root">
+  <div class="settings-topbar">
+    <div class="tab-buttons">
+      <button class="tab-btn active" data-tab="mech">机械参数</button>
+      <button class="tab-btn" data-tab="pid">PID 调试</button>
+      <button class="tab-btn" data-tab="sys">系统设置</button>
+    </div>
+    <div class="topbar-right">
+      <span id="dirty-badge" class="hidden">● 未保存改动</span>
+      <button id="btn-save"   class="btn btn-green" disabled>保存到设备</button>
+      <button id="btn-revert" class="btn"           disabled>重置为已保存</button>
+    </div>
+  </div>
+
+  <!-- 机械 tab（PR 2 填充） -->
+  <div class="tab-pane" data-pane="mech">
+    <p class="placeholder">PR 2 实现：4 项 GEOM 参数 + 校准模式</p>
+  </div>
+
+  <!-- PID tab（PR 2 填充） -->
+  <div class="tab-pane hidden" data-pane="pid">
+    <p class="placeholder">PR 2 实现：9 项 CTRL 参数 + 三图曲线 + 暂停 + 窗口切换 + 复位积分</p>
+  </div>
+
+  <!-- 系统 tab —— PR 1 完整 -->
+  <div class="tab-pane hidden" data-pane="sys">
+    <h3>状态机阈值</h3>
+    <table class="cfg-table">
+      <tr><th>出界判 fault 帧数</th>
+          <td><input type="number" step="1" data-path="state.frames_out_of_bounds"></td>
+          <td class="range">(1–60)</td></tr>
+      <tr><th>无球判 NO_BALL 帧数</th>
+          <td><input type="number" step="1" data-path="state.frames_no_ball"></td>
+          <td class="range">(1–60)</td></tr>
+      <tr><th>无球时历史衰减系数</th>
+          <td><input type="number" step="0.01" data-path="state.decay_per_frame"></td>
+          <td class="range">(0–1)</td></tr>
+      <tr><th>历史衰减最长帧数</th>
+          <td><input type="number" step="1" data-path="state.decay_cap_frames"></td>
+          <td class="range">(0–30)</td></tr>
+      <tr><th>出界半径阈值（归一化）</th>
+          <td><input type="number" step="0.01" data-path="state.fault_radius_norm"></td>
+          <td class="range">(1.0–2.0)</td></tr>
+      <tr><th>恢复需稳定帧数</th>
+          <td><input type="number" step="1" data-path="state.frames_recover"></td>
+          <td class="range">(1–30)</td></tr>
+    </table>
+
+    <h3>操作</h3>
+    <div class="action-row">
+      <button id="btn-reset"  class="btn btn-danger">恢复出厂默认</button>
+      <button id="btn-reboot" class="btn">重启设备</button>
+    </div>
+    <div class="action-row">
+      <button id="btn-export" class="btn" disabled title="等待文件下载组件合并">导出 config.json</button>
+      <button id="btn-import" class="btn" disabled title="等待文件下载组件合并">导入 config.json</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let baseline = null;
+let workingCopy = null;
+let dirty = false;
+
+function $(sel, root) { return (root || document).querySelector(sel); }
+function $$(sel, root) { return Array.from((root || document).querySelectorAll(sel)); }
+
+function getPath(obj, path) {
+    return path.split('.').reduce((o, k) => o && o[k] !== undefined ? o[k] : undefined, obj);
+}
+function setPath(obj, path, val) {
+    const keys = path.split('.');
+    const last = keys.pop();
+    let cur = obj;
+    keys.forEach(k => { if (!cur[k]) cur[k] = {}; cur = cur[k]; });
+    cur[last] = val;
+}
+function deepEqual(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+function loadConfig() {
+    fetch('/api/config').then(r => r.json()).then(cfg => {
+        baseline = cfg;
+        workingCopy = JSON.parse(JSON.stringify(cfg));
+        fillForm();
+        setDirty(false);
+    });
+}
+
+function fillForm() {
+    $$('[data-path]').forEach(el => {
+        const v = getPath(workingCopy, el.dataset.path);
+        if (v !== undefined) el.value = v;
+    });
+}
+
+function setDirty(d) {
+    dirty = d;
+    $('#dirty-badge').classList.toggle('hidden', !d);
+    $('#btn-save').disabled   = !d;
+    $('#btn-revert').disabled = !d;
+}
+
+let patchTimer = null;
+function schedulePatch(path, val) {
+    setPath(workingCopy, path, val);
+    setDirty(!deepEqual(workingCopy, baseline));
+    clearTimeout(patchTimer);
+    patchTimer = setTimeout(() => {
+        const patch = {};
+        setPath(patch, path, val);
+        fetch('/api/config', {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify(patch)
+        }).then(r => r.json()).then(resp => {
+            // 后端可能 clamp，重新拉一次同步显示
+            fetch('/api/config').then(r => r.json()).then(cfg => {
+                workingCopy = cfg;
+                fillForm();
+                setDirty(!deepEqual(workingCopy, baseline));
+            });
+        });
+    }, 250);
+}
+
+// tab 切换
+$$('.tab-btn').forEach(btn => {
+    btn.onclick = () => {
+        $$('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const target = btn.dataset.tab;
+        $$('.tab-pane').forEach(p => p.classList.toggle('hidden', p.dataset.pane !== target));
+    };
+});
+
+// 字段输入
+$$('[data-path]').forEach(el => {
+    el.addEventListener('change', () => {
+        let v = el.value;
+        if (el.type === 'number') {
+            v = parseFloat(v);
+            if (!Number.isFinite(v)) {           // 防 NaN / Infinity 发到后端
+                el.value = getPath(workingCopy, el.dataset.path);  // 还原
+                return;
+            }
+        }
+        schedulePatch(el.dataset.path, v);
+    });
+});
+
+// 顶条按钮
+$('#btn-save').onclick = () => {
+    fetch('/api/config/save', {method:'POST'}).then(r => r.json()).then(j => {
+        if (j.ok) { baseline = JSON.parse(JSON.stringify(workingCopy)); setDirty(false); }
+    });
+};
+$('#btn-revert').onclick = () => {
+    fetch('/api/config/revert', {method:'POST'}).then(() => loadConfig());
+};
+
+// 系统 tab 按钮
+$('#btn-reset').onclick = () => {
+    if (!confirm('恢复出厂默认？')) return;
+    fetch('/api/config/reset', {method:'POST'}).then(() => fetch('/api/config'))
+        .then(r => r.json()).then(cfg => {
+            workingCopy = cfg;
+            fillForm();
+            setDirty(!deepEqual(workingCopy, baseline));
+        });
+};
+$('#btn-reboot').onclick = () => {
+    if (!confirm('确认重启？')) return;
+    fetch('/api/ota/reboot', {method:'POST'});
+};
+
+loadConfig();
+</script>
