@@ -475,6 +475,15 @@ static void handle_api_ota_update(WebServer& server) {
             // 并在每个 chunk 写完后 yield 一次, 让 IDLE0 喂狗。
             const size_t OTA_FS_CHUNK_MAX = 4096;  // 一个 flash sector
             while (remaining > 0) {
+                // 提前退出: fw+fs 已全部写完, 客户端可能继续发送尾随字节
+                // (curl --keepalive / 浏览器重试等), 直接忽略, 等待 UPLOAD_FILE_END
+                // 调用 Update.end(true) 收尾。避免 remaining>0 时的死循环 yield。
+                if (g_payload_consumed >= g_fw_size + g_fs_size) {
+                    Serial.printf("[ota] payload complete at %u bytes, ignoring remaining %u\n",
+                                  (unsigned)g_payload_consumed, (unsigned)remaining);
+                    remaining = 0;
+                    break;
+                }
                 if (g_payload_consumed < g_fw_size) {
                     // 仍在 fw 区
                     size_t in_fw = g_fw_size - g_payload_consumed;
