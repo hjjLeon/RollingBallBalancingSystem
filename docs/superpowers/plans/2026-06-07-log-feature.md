@@ -62,6 +62,7 @@ void      log_emit(LogLevel lvl, const char* mod, const char* fmt, ...);
 LogLevel  log_get_level();
 void      log_set_level(LogLevel l);
 void      log_flush_now();
+void      log_clear();    // 排空 ring + 截断文件 (供 web clear handler 用,也可单测)
 
 extern volatile LogLevel g_log_threshold;
 
@@ -328,6 +329,10 @@ void log_native_flush_now() {
 
 void log_flush_now() { log_native_flush_now(); }
 
+void log_clear() {
+    // TODO: 后续 task 补 (清空 ring + 截断文件)
+}
+
 #endif  // PIO_UNIT_TESTING
 ```
 
@@ -508,7 +513,52 @@ git commit -m "test(log): threshold filter"
 
 ---
 
-### Task 7: TDD - ring 满丢老
+### Task 7: TDD - ring 顺序与 drain 完整性
+
+**Files:**
+- Modify: `test/test_log_component/test_log_component.cpp`
+
+- [ ] **Step 1: 追加 test_ring_drain**
+
+在 `test_log_component.cpp` `RUN_TEST` 列表前加:
+
+```cpp
+void test_ring_drain(void) {
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+    for (int i = 0; i < 10; i++) {
+        LOG_INFO("drain", "line-%d", i);
+    }
+    log_native_flush_now();
+    const char* c = log_native_fs_read("/log.txt");
+    const char* p0 = strstr(c, "line-0");
+    const char* p5 = strstr(c, "line-5");
+    const char* p9 = strstr(c, "line-9");
+    TEST_ASSERT_NOT_NULL(p0);
+    TEST_ASSERT_NOT_NULL(p5);
+    TEST_ASSERT_NOT_NULL(p9);
+    TEST_ASSERT_LESS_THAN(p0, p5);  // 0 在 5 前
+    TEST_ASSERT_LESS_THAN(p5, p9);  // 5 在 9 前
+}
+```
+
+`main()` 加 `RUN_TEST(test_ring_drain);`
+
+- [ ] **Step 2: 运行,验证通过**
+
+Run: `pio test -e native -f test_log_component -v`
+Expected: 通过 (Task 5/6 已实现 emit + drain)
+
+- [ ] **Step 3: 提交**
+
+```bash
+git add test/test_log_component/test_log_component.cpp
+git commit -m "test(log): ring drain order and content"
+```
+
+---
+
+### Task 8: TDD - ring 满丢老
 
 **Files:**
 - Modify: `test/test_log_component/test_log_component.cpp`
@@ -557,7 +607,7 @@ git commit -m "test(log): ring overflow drops oldest"
 
 ---
 
-### Task 8: TDD - 长行截断
+### Task 9: TDD - 长行截断
 
 **Files:**
 - Modify: `test/test_log_component/test_log_component.cpp`
@@ -598,7 +648,7 @@ git commit -m "test(log): long line truncation"
 
 ---
 
-### Task 9: TDD - NVS 持久化
+### Task 10: TDD - NVS 持久化
 
 **Files:**
 - Modify: `test/test_log_component/test_log_component.cpp`
@@ -702,7 +752,7 @@ git commit -m "feat(log): NVS persistence in native backend"
 
 ---
 
-### Task 10: TDD - 文件自动创建
+### Task 11: TDD - 文件自动创建
 
 **Files:**
 - Modify: `test/test_log_component/test_log_component.cpp`
@@ -735,7 +785,71 @@ git commit -m "test(log): file auto-create on init"
 
 ---
 
-### Task 11: TDD - rewind 截断
+### Task 12: TDD - log_clear 截断文件
+
+**Files:**
+- Modify: `test/test_log_component/test_log_component.cpp`
+- Modify: `lib/log_component/log_native.cpp`
+
+- [ ] **Step 1: 追加 test_clear_truncates**
+
+```cpp
+void test_clear_truncates(void) {
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+    log_init();  // 创建 /log.txt
+    LOG_INFO("m", "before clear");
+    log_native_flush_now();
+    TEST_ASSERT_GREATER_THAN(0, log_native_fs_size("/log.txt"));
+
+    log_clear();
+    TEST_ASSERT_TRUE(log_native_fs_exists("/log.txt"));  // 文件应仍存在(空)
+    TEST_ASSERT_EQUAL(0, log_native_fs_size("/log.txt"));
+
+    // clear 后再写,功能应正常
+    LOG_INFO("m", "after clear");
+    log_native_flush_now();
+    TEST_ASSERT_GREATER_THAN(0, log_native_fs_size("/log.txt"));
+    const char* c = log_native_fs_read("/log.txt");
+    TEST_ASSERT_NOT_NULL(strstr(c, "after clear"));
+    TEST_ASSERT_NULL(strstr(c, "before clear"));
+}
+```
+
+`main()` 加 RUN_TEST
+
+- [ ] **Step 2: 实现 log_clear (native)**
+
+替换 `log_native.cpp` 里的 `log_clear` 占位:
+
+```cpp
+void log_clear() {
+    // 排空 ring (同步 flush)
+    log_native_flush_now();
+    // 截断文件到 0 字节
+    {
+        std::lock_guard<std::mutex> lock(g_mock_mux);
+        g_mock_fs["/log.txt"] = "";
+        g_mock_fs_write_count++;
+    }
+}
+```
+
+- [ ] **Step 3: 运行,验证通过**
+
+Run: `pio test -e native -f test_log_component -v`
+Expected: 通过
+
+- [ ] **Step 4: 提交**
+
+```bash
+git add test/test_log_component/test_log_component.cpp lib/log_component/log_native.cpp
+git commit -m "feat(log): log_clear truncates log file"
+```
+
+---
+
+### Task 13: TDD - rewind 截断
 
 **Files:**
 - Modify: `test/test_log_component/test_log_component.cpp`
@@ -746,40 +860,33 @@ git commit -m "test(log): file auto-create on init"
 ```cpp
 void test_rewind_truncates(void) {
     log_native_reset_all();
-    // 预先填一个 ~3KB 的"旧"日志
-    std::string old;
-    for (int i = 0; i < 60; i++) old += "[t=1ms] [INFO] [old] line\n";  // ~30 字节一行,1800 字节
-    // 直接塞进 mock FS
-    log_native_nvs_put("mock", "x", 1);
-    // 没法直接写,但可以借 log_emit 来填
     log_set_level(LOG_INFO);
-    for (int i = 0; i < 60; i++) {
-        LOG_INFO("old", "line %d", i);
-    }
-    log_native_flush_now();
-    size_t pre = log_native_fs_size("/log.txt");
-    TEST_ASSERT_GREATER_THAN(1024, pre);
+    log_init();  // creates /log.txt
 
-    // 触发 rewind:写超 64KB 一次性,看是否被截到 ≤ 64KB
-    // 简化:写 100KB 单行,模拟极端情况
-    log_native_reset_all();
-    log_set_level(LOG_INFO);
-    log_init();  // 重新创建
-    for (int i = 0; i < 700; i++) {  // 700 行 ~80 字节 ≈ 56KB
-        LOG_INFO("big", "padding-padding-padding-padding-padding-%04d", i);
+    // 阶段 1: 跑多轮,每次 200 行 ≈ 16KB,5 轮后文件累计 > 64KB,触发 rewind
+    for (int round = 0; round < 5; round++) {
+        for (int i = 0; i < 200; i++) {
+            LOG_INFO("big", "padding-padding-padding-padding-padding-%04d", i);
+        }
+        log_native_flush_now();
     }
-    log_native_flush_now();
-    // 此时文件应 ≈ 56KB,无 rewind 触发 (因为 < 64KB)
+
+    // 阶段 2: 此时文件应稳定在 ≤ 64KB + 1 行 (rewind 持续生效)
     size_t s1 = log_native_fs_size("/log.txt");
-    TEST_ASSERT_LESS_OR_EQUAL(65536 + 100, s1);
+    TEST_ASSERT_LESS_OR_EQUAL(64 * 1024 + 256, s1);
+    TEST_ASSERT_GREATER_THAN(32 * 1024, s1);  // 不应被吞到 0
 
-    // 写更多,触发 rewind
-    for (int i = 0; i < 200; i++) {
-        LOG_INFO("big", "more-padding-padding-padding-padding-%04d", i);
-    }
+    // 阶段 3: 写一行 marker,验证新内容被保留(rewind 不会删最新)
+    LOG_INFO("new", "RETAIL-MARKER-XYZ");
     log_native_flush_now();
     size_t s2 = log_native_fs_size("/log.txt");
-    TEST_ASSERT_LESS_OR_EQUAL(65536 + 256, s2);  // 64KB + 1 个 LOG_LINE_MAX
+    TEST_ASSERT_LESS_OR_EQUAL(64 * 1024 + 256, s2);
+
+    // 阶段 4: 早期内容应被 truncate 掉
+    const char* c = log_native_fs_read("/log.txt");
+    TEST_ASSERT_NOT_NULL(strstr(c, "RETAIL-MARKER-XYZ"));  // 最新在
+    // 最早的几行 "padding...-0000" 应不在 (因为 rewind)
+    TEST_ASSERT_NULL(strstr(c, "padding-padding-padding-padding-padding-0000\n"));
 }
 ```
 
@@ -839,7 +946,7 @@ git commit -m "feat(log): rewind truncate on overflow"
 
 ---
 
-### Task 12: TDD - 并发 emit
+### Task 14: TDD - 并发 emit
 
 **Files:**
 - Modify: `test/test_log_component/test_log_component.cpp`
@@ -895,7 +1002,7 @@ git commit -m "test(log): concurrent emit stress"
 
 ---
 
-### Task 13: TDD - init 幂等
+### Task 16: TDD - init 幂等
 
 **Files:**
 - Modify: `test/test_log_component/test_log_component.cpp`
@@ -928,7 +1035,62 @@ git commit -m "test(log): init idempotent"
 
 ---
 
-### Task 14: ESP32 真实实现 `log.cpp`
+### Task 15: TDD - 并发 set/get
+
+**Files:**
+- Modify: `test/test_log_component/test_log_component.cpp`
+
+- [ ] **Step 1: 追加 test_concurrent_set_get**
+
+```cpp
+#include <atomic>
+#include <thread>
+
+void test_concurrent_set_get(void) {
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+
+    std::atomic<bool> stop{false};
+    auto setter = [&stop]() {
+        int i = 0;
+        while (!stop) {
+            log_set_level((LogLevel)(i % 4));
+            i++;
+        }
+    };
+    auto getter = [&stop]() {
+        while (!stop) {
+            LogLevel l = log_get_level();
+            TEST_ASSERT(l >= LOG_DEBUG && l <= LOG_ERROR);
+        }
+    };
+
+    std::thread t1(setter);
+    std::thread t2(getter);
+    std::thread t3(getter);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    stop = true;
+    t1.join(); t2.join(); t3.join();
+}
+```
+
+`main()` 加 RUN_TEST
+
+- [ ] **Step 2: 运行,验证通过**
+
+Run: `pio test -e native -f test_log_component -v`
+Expected: 通过 (get_level 总是返回有效枚举)
+
+- [ ] **Step 3: 提交**
+
+```bash
+git add test/test_log_component/test_log_component.cpp
+git commit -m "test(log): concurrent set/get level"
+```
+
+---
+
+### Task 17: ESP32 真实实现 `log.cpp`
 
 **Files:**
 - Create: `lib/log_component/log.cpp`
@@ -1067,6 +1229,15 @@ void log_flush_now() {
     if (g_log_flush_task) xTaskNotifyGive(g_log_flush_task);
 }
 
+void log_clear() {
+    // 排空 ring (同步等当前 flush 完成)
+    if (g_log_flush_task) xTaskNotifyGive(g_log_flush_task);
+    // 等一小段确保 flush 完成;严格实现可用 semaphore,此处简单用 delay
+    delay(20);
+    if (fs_exists(LOG_FILE_PATH)) fs_delete(LOG_FILE_PATH);
+    fs_write(LOG_FILE_PATH, (const uint8_t*)"", 0);
+}
+
 // === Writer task ===
 static void flush_ring_to_file() {
     // 1. drain ring
@@ -1167,7 +1338,7 @@ git commit -m "feat(log): ESP32 implementation with ring + writer task + NVS"
 
 ## Phase 2 — 应用集成
 
-### Task 15: `config.h` 加 LOG_* 常量
+### Task 19: `config.h` 加 LOG_* 常量
 
 **Files:**
 - Modify: `src/config.h` (在末尾追加,不要改 OTA 段)
@@ -1200,7 +1371,60 @@ git commit -m "feat(log): add LOG_* config macros"
 
 ---
 
-### Task 16: `tasks.h/cpp` 加 `task_log_entry`
+### Task 18: Add `fs_size(path)` to `lib/fs_manager`
+
+**Files:**
+- Modify: `lib/fs_manager/fs_manager.h`
+- Modify: `lib/fs_manager/fs_manager.cpp` (或 ESP32/native 分别的实现文件)
+- Modify: `test/test_fs_manager/test_fs_manager.cpp`
+
+- [ ] **Step 1: 读现有 fs_manager 实现**
+
+先看 `lib/fs_manager/fs_manager.cpp` 怎么实现的 ESP32 端 (用 `LittleFS.open(path, "r").size()`) 和 native 端 (用 `std::filesystem::file_size` 或 stat)。
+
+- [ ] **Step 2: 在 fs_manager.h 加声明**
+
+```cpp
+size_t fs_size(const char* path);  // 单文件大小;不存在返回 0
+```
+
+- [ ] **Step 3: 在 fs_manager.cpp 加实现**
+
+- ESP32 端: `File f = LittleFS.open(path, "r"); if (!f) return 0; size_t s = f.size(); f.close(); return s;`
+- native 端: 看现有 native 是怎么用 std::filesystem 模拟 FS,加 `std::filesystem::file_size(path)`,不存在抛异常 → catch → return 0
+
+具体实现看现有代码风格照搬。
+
+- [ ] **Step 4: 在 test_fs_manager.cpp 加测试**
+
+```cpp
+void test_fs_size(void) {
+    fs_write("/size_test.txt", (const uint8_t*)"12345", 5);
+    TEST_ASSERT_EQUAL(5, fs_size("/size_test.txt"));
+    fs_write("/size_test.txt", (const uint8_t*)"1234567890", 10);
+    TEST_ASSERT_EQUAL(10, fs_size("/size_test.txt"));
+    TEST_ASSERT_EQUAL(0, fs_size("/no_such_file.txt"));
+    fs_delete("/size_test.txt");
+}
+```
+
+`main()` 加 RUN_TEST
+
+- [ ] **Step 5: 运行**
+
+Run: `pio test -e native -f test_fs_manager -v`
+Expected: 通过
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add lib/fs_manager/ test/test_fs_manager/
+git commit -m "feat(fs_manager): add fs_size(path) for single-file size"
+```
+
+---
+
+### Task 20: `tasks.h/cpp` 加 `task_log_entry`
 
 **Files:**
 - Modify: `src/tasks.h`
@@ -1237,7 +1461,7 @@ git commit -m "feat(log): wire task_log_entry into tasks module"
 
 ---
 
-### Task 17: `main.cpp` 加 `log_init()`
+### Task 21: `main.cpp` 加 `log_init()`
 
 **Files:**
 - Modify: `src/main.cpp`
@@ -1274,7 +1498,7 @@ git commit -m "feat(log): call log_init() in setup"
 
 ## Phase 3 — Web 层
 
-### Task 18: `web_api.cpp` 加 7 个 handler
+### Task 22: `web_api.cpp` 加 7 个 handler
 
 **Files:**
 - Modify: `src/web_api.cpp`
@@ -1314,10 +1538,8 @@ static void handle_api_logs_download(WebServer& server) {
 }
 
 static void handle_api_logs_clear(WebServer& server) {
-    // 顺序:flush_now → delete → create 空文件
-    log_flush_now();
-    if (fs_exists(LOG_FILE_PATH)) fs_delete(LOG_FILE_PATH);
-    fs_write(LOG_FILE_PATH, (const uint8_t*)"", 0);
+    // log_clear 内部已处理 flush → delete → create 顺序
+    log_clear();
     server.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -1392,7 +1614,7 @@ git commit -m "feat(log): web API handlers for /api/logs/* and /api/fs/download"
 
 ---
 
-### Task 19: `web_stream.cpp` 加 2 个静态路由
+### Task 23: `web_stream.cpp` 加 2 个静态路由
 
 **Files:**
 - Modify: `src/web_stream.cpp`
@@ -1432,7 +1654,7 @@ git commit -m "feat(log): static routes for /panel_log and /download.js"
 
 ---
 
-### Task 20: `data/panel_log.htm`
+### Task 24: `data/panel_log.htm`
 
 **Files:**
 - Create: `data/panel_log.htm`
@@ -1523,7 +1745,7 @@ git commit -m "feat(log): panel_log.htm with toolbar, pre, auto-refresh, level s
 
 ---
 
-### Task 21: `data/download.js`
+### Task 25: `data/download.js`
 
 **Files:**
 - Create: `data/download.js`
@@ -1558,7 +1780,7 @@ git commit -m "feat(download): data/download.js reusable triggerDownload() helpe
 
 ---
 
-### Task 22: `data/index.html` 第 5 个 tab
+### Task 26: `data/index.html` 第 5 个 tab
 
 **Files:**
 - Modify: `data/index.html`
@@ -1578,7 +1800,7 @@ git commit -m "feat(log): add 日志 tab in nav"
 
 ---
 
-### Task 23: `data/panel_files.htm` 加下载按钮
+### Task 27: `data/panel_files.htm` 加下载按钮
 
 **Files:**
 - Modify: `data/panel_files.htm`
@@ -1615,7 +1837,7 @@ git commit -m "feat(files): add download button per row, reuse download.js"
 
 ---
 
-### Task 24: `data/style.css` 加 `.log-pre` 等
+### Task 28: `data/style.css` 加 `.log-pre` 等
 
 **Files:**
 - Modify: `data/style.css`
@@ -1654,7 +1876,7 @@ git commit -m "feat(log): styles for log panel"
 
 ## Phase 4 — 文档 & 验证
 
-### Task 25: 更新 `README.md`
+### Task 29: 更新 `README.md`
 
 **Files:**
 - Modify: `README.md`
@@ -1715,7 +1937,7 @@ git commit -m "docs: add log component, web tabs, and download API to README"
 
 ---
 
-### Task 26: 跑全部 native 测试
+### Task 30: 跑全部 native 测试
 
 - [ ] **Step 1: 运行**
 
@@ -1744,7 +1966,7 @@ git commit -m "fix(test): <描述>"
 
 ---
 
-### Task 27: 跑全部 native 测试套件
+### Task 31: 跑全部 native 测试套件
 
 - [ ] **Step 1: 运行**
 
@@ -1758,7 +1980,7 @@ Expected: 所有 native 测试通过 (含 test_fs_manager, test_state, test_log_
 
 ---
 
-### Task 28: ESP32 编译 + 烧录验证
+### Task 32: ESP32 编译 + 烧录验证
 
 - [ ] **Step 1: 编译**
 
@@ -1793,7 +2015,7 @@ Expected 输出:
 
 ---
 
-### Task 29: Web 端到端 smoke
+### Task 33: Web 端到端 smoke
 
 - [ ] **Step 1: 浏览器访问 `http://<IP>/`**
 
