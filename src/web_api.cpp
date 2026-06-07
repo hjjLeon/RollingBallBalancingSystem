@@ -5,6 +5,7 @@
 #include "state.h"
 #include "debug.h"
 #include "config.h"
+#include "tasks.h"
 #include <esp_chip_info.h>
 #include <esp_flash.h>
 #include <esp_timer.h>
@@ -276,6 +277,28 @@ static const uint32_t OTA_LOG_INTERVAL = 50 * 1024;
 static unsigned long g_last_chunk_millis = 0;
 static const unsigned long OTA_CHUNK_TIMEOUT_MS = 30000;
 
+// 跨边界日志标志: 一次上传只打一次 "crossing to fs region"
+static bool g_crossed_boundary = false;
+
+// 摄像机任务暂停状态: 防止多次 vTaskResume
+static bool g_camera_suspended = false;
+
+static inline void ota_camera_suspend() {
+    if (!g_camera_suspended && camera_task_handle != nullptr) {
+        vTaskSuspend(camera_task_handle);
+        g_camera_suspended = true;
+        Serial.println("[ota] camera task suspended");
+    }
+}
+
+static inline void ota_camera_resume() {
+    if (g_camera_suspended && camera_task_handle != nullptr) {
+        vTaskResume(camera_task_handle);
+        g_camera_suspended = false;
+        Serial.println("[ota] camera task resumed");
+    }
+}
+
 static void ota_reset_state() {
     g_is_bundle = false;
     g_hdr_pos = 0;
@@ -285,6 +308,7 @@ static void ota_reset_state() {
     g_fs_part = nullptr;
     g_last_logged_consumed = 0;
     g_last_chunk_millis = 0;
+    g_crossed_boundary = false;
     memset(g_hdr_buf, 0, sizeof(g_hdr_buf));
 }
 
@@ -295,6 +319,8 @@ static void handle_api_ota_update(WebServer& server) {
         g_ota_ok = false;
         g_ota_msg = "";
         ota_reset_state();
+        // 暂停摄像头任务: OTA 期间长 flash 写会饿死 DMA, 导致 cam_hal OVF
+        ota_camera_suspend();
         Serial.printf("[ota] start t=%lu name=%s totalSize=%u currentSize=%u\n",
                       millis(), upload.filename.c_str(),
                       (unsigned)upload.totalSize, (unsigned)upload.currentSize);
@@ -310,6 +336,7 @@ static void handle_api_ota_update(WebServer& server) {
             g_ota_msg = "OTA 超时：阶段 2 写入卡死";
             Update.abort();
             g_last_chunk_millis = 0;
+            ota_camera_resume();
             return;
         }
     }
@@ -359,6 +386,7 @@ static void handle_api_ota_update(WebServer& server) {
                 if (!begin_ok) {
                     g_ota_msg = "OTA初始化失败";
                     Update.abort();
+                    ota_camera_resume();
                     return;
                 }
                 // 找 littlefs 分区
@@ -370,6 +398,7 @@ static void handle_api_ota_update(WebServer& server) {
                     Serial.println("[ota] FATAL: littlefs partition not found");
                     g_ota_msg = "找不到 littlefs 分区";
                     Update.abort();
+                    ota_camera_resume();
                     return;
                 }
                 Serial.printf("[ota] fs partition name=%s addr=0x%08x size=%u\n",
@@ -380,6 +409,7 @@ static void handle_api_ota_update(WebServer& server) {
                                   (unsigned)g_fs_size, (unsigned)g_fs_part->size);
                     g_ota_msg = "littlefs 数据超出分区";
                     Update.abort();
+                    ota_camera_resume();
                     return;
                 }
                 if (g_fw_size > OTA_MAX_FW_SIZE) {
@@ -387,6 +417,7 @@ static void handle_api_ota_update(WebServer& server) {
                                   (unsigned)g_fw_size, (unsigned)OTA_MAX_FW_SIZE);
                     g_ota_msg = "固件超出分区";
                     Update.abort();
+                    ota_camera_resume();
                     return;
                 }
                 // 预擦除 littlefs 分区
@@ -396,6 +427,7 @@ static void handle_api_ota_update(WebServer& server) {
                 if (er != ESP_OK) {
                     g_ota_msg = "擦除 littlefs 失败";
                     Update.abort();
+                    ota_camera_resume();
                     return;
                 }
             } else {
@@ -404,12 +436,14 @@ static void handle_api_ota_update(WebServer& server) {
                 Serial.println("[ota] old single .bin mode");
                 if (!Update.begin()) {
                     g_ota_msg = "OTA初始化失败";
+                    ota_camera_resume();
                     return;
                 }
                 // 把已收到的 28 字节当作固件写入
                 if (Update.write(g_hdr_buf, sizeof(bundle_header_t)) != sizeof(bundle_header_t)) {
                     g_ota_msg = "写入失败";
                     Update.abort();
+                    ota_camera_resume();
                     return;
                 }
                 g_payload_consumed = sizeof(bundle_header_t);
@@ -431,7 +465,6 @@ static void handle_api_ota_update(WebServer& server) {
             g_last_chunk_millis = millis();
         }
 
-        bool crossed_boundary = false;
         if (g_is_bundle) {
             // 当前 chunk 可能横跨 fw/fs 边界
             while (remaining > 0) {
@@ -444,6 +477,7 @@ static void handle_api_ota_update(WebServer& server) {
                                       (unsigned)(g_payload_consumed), (unsigned)chunk);
                         g_ota_msg = "固件写入失败";
                         Update.abort();
+                        ota_camera_resume();
                         return;
                     }
                     p += chunk;
@@ -451,8 +485,8 @@ static void handle_api_ota_update(WebServer& server) {
                     g_payload_consumed += chunk;
                 } else {
                     // 进入 fs 区
-                    if (!crossed_boundary) {
-                        crossed_boundary = true;
+                    if (!g_crossed_boundary) {
+                        g_crossed_boundary = true;
                         Serial.println("[ota] crossing to fs region");
                     }
                     size_t in_fs_offset = g_payload_consumed - g_fw_size;
@@ -463,6 +497,7 @@ static void handle_api_ota_update(WebServer& server) {
                                       (unsigned)in_fs_offset, (unsigned)chunk);
                         g_ota_msg = "littlefs 写入失败";
                         Update.abort();
+                        ota_camera_resume();
                         return;
                     }
                     p += chunk;
@@ -476,7 +511,7 @@ static void handle_api_ota_update(WebServer& server) {
                 uint32_t pct = (total > 0) ? (g_payload_consumed * 100 / total) : 0;
                 Serial.printf("[ota] phase2 progress t=%lu consumed=%u/%u (%u%%) crossed=%d\n",
                               millis(), (unsigned)g_payload_consumed, (unsigned)total,
-                              (unsigned)pct, (int)crossed_boundary);
+                              (unsigned)pct, (int)g_crossed_boundary);
                 g_last_logged_consumed = g_payload_consumed;
             }
         } else {
@@ -484,6 +519,7 @@ static void handle_api_ota_update(WebServer& server) {
             if (Update.write(p, remaining) != remaining) {
                 g_ota_msg = "写入失败";
                 Update.abort();
+                ota_camera_resume();
                 return;
             }
             g_payload_consumed += remaining;
@@ -505,6 +541,7 @@ static void handle_api_ota_update(WebServer& server) {
                               (unsigned)g_payload_consumed, (unsigned)(g_fw_size + g_fs_size));
                 g_ota_msg = "上传字节数不匹配";
                 Update.abort();
+                ota_camera_resume();
                 return;
             }
             // 依赖 Update.end() 自带的固件校验 + 头部 CRC 的一致性
@@ -514,6 +551,7 @@ static void handle_api_ota_update(WebServer& server) {
             Serial.printf("[ota] Update.end(true) bundle -> %s\n", end_ok ? "OK" : "FAIL");
             if (!end_ok) {
                 g_ota_msg = "固件校验失败";
+                ota_camera_resume();
                 return;
             }
         } else {
@@ -521,6 +559,7 @@ static void handle_api_ota_update(WebServer& server) {
             Serial.printf("[ota] Update.end(true) single -> %s\n", end_ok ? "OK" : "FAIL");
             if (!end_ok) {
                 g_ota_msg = "校验失败";
+                ota_camera_resume();
                 return;
             }
         }
@@ -529,6 +568,8 @@ static void handle_api_ota_update(WebServer& server) {
             ? "固件+前端已就绪，等待重启"
             : "固件已就绪，等待重启";
         Serial.printf("[ota] OK, ready for reboot msg=\"%s\"\n", g_ota_msg.c_str());
+        // 恢复摄像头: 客户端可能不调 reboot 就断开, 摄像头需要继续工作
+        ota_camera_resume();
     }
 }
 

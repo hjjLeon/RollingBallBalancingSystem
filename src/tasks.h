@@ -3,6 +3,7 @@
 #include <freertos/semphr.h>
 
 extern SemaphoreHandle_t sem_frame_ready;
+extern TaskHandle_t camera_task_handle;
 
 void task_camera_entry(void* arg);
 void task_control_entry(void* arg);

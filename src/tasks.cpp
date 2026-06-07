@@ -10,6 +10,7 @@
 #include "config.h"
 
 SemaphoreHandle_t sem_frame_ready = nullptr;
+TaskHandle_t camera_task_handle = nullptr;
 
 void task_camera_entry(void* arg) {
     (void)arg;
