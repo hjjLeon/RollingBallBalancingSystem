@@ -62,6 +62,15 @@ void test_fs_size_reporting(void) {
     TEST_ASSERT_TRUE(used <= total);
 }
 
+void test_fs_size(void) {
+    fs_write("/size_test.txt", (const uint8_t*)"12345", 5);
+    TEST_ASSERT_EQUAL(5, fs_size("/size_test.txt"));
+    fs_write("/size_test.txt", (const uint8_t*)"1234567890", 10);
+    TEST_ASSERT_EQUAL(10, fs_size("/size_test.txt"));
+    TEST_ASSERT_EQUAL(0, fs_size("/no_such_file.txt"));
+    fs_delete("/size_test.txt");
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_fs_mount);
@@ -70,5 +79,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_fs_list);
     RUN_TEST(test_fs_delete);
     RUN_TEST(test_fs_size_reporting);
+    RUN_TEST(test_fs_size);
     return UNITY_END();
 }
