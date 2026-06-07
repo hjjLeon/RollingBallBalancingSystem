@@ -83,11 +83,28 @@ void test_ring_overflow(void) {
     TEST_ASSERT_NULL(strstr(c, "line-0000\n"));
 }
 
+void test_long_line(void) {
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+
+    // 500 字符的消息,超过 LOG_LINE_MAX=256
+    LOG_INFO("m", "%0500d", 1);
+    log_native_flush_now();
+
+    const char* c = log_native_fs_read("/log.txt");
+    size_t sz = log_native_fs_size("/log.txt");
+    // 截断后 line = "[t=*ms] [INFO] [m] " (20 字节) + 截断的 fmt + "\n" = ≤ 256
+    TEST_ASSERT_LESS_OR_EQUAL(256, sz);
+    // 不应崩溃,且行尾有 \n
+    TEST_ASSERT_EQUAL('\n', c[sz - 1]);
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
     RUN_TEST(test_threshold_filter);
     RUN_TEST(test_ring_drain);
     RUN_TEST(test_ring_overflow);
+    RUN_TEST(test_long_line);
     return UNITY_END();
 }
