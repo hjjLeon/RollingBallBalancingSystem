@@ -77,7 +77,7 @@
 | `lib/runtime_config/runtime_config.cpp` | 修改 | 默认值 + 白名单 + JSON 序列化/反序列化同步 |
 | `data/panel_status.htm` | 修改 | 表格插 2 行 + JS 写值 |
 | `data/panel_settings.htm` | 修改 | sys tab 插「相机」表 + select |
-| `test/native/test_runtime_config.cpp` | 修改 | 增 4 个 camera 字段相关用例 |
+| `test/test_runtime_config/test_runtime_config.cpp` | 修改 | 增 4 个 camera 字段相关用例 |
 
 ## 3. 数据层
 
@@ -194,10 +194,7 @@ int camera_init(const char* frame_size) {
 
     esp_err_t err = esp_camera_init(&config);
     if (err != ESP_OK) return -1;
-
-    // 双保险:set_framesize 会重新配置 sensor 输出尺寸
-    sensor_t* s = esp_camera_sensor_get();
-    s->set_framesize(s, fs);
+    // 注:esp_camera_init 已应用 config.frame_size,无需重复 set_framesize
 
     int bytes = w * h * 2;
     for (int i = 0; i < 2; i++) {
@@ -307,7 +304,7 @@ document.getElementById('res').textContent = s.resolution || '--';
 
 ## 6. 测试
 
-### 6.1 单元测试 (`test/native/test_runtime_config.cpp` 扩展)
+### 6.1 单元测试 (`test/test_runtime_config/test_runtime_config.cpp` 扩展)
 
 ```cpp
 TEST_CASE("apply_json_to_config: camera.frame_size valid") {
