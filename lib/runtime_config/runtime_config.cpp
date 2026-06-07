@@ -45,7 +45,6 @@ void rc_init() {
 #ifndef PIO_UNIT_TESTING
     if (!g_mtx) g_mtx = xSemaphoreCreateMutex();
 #endif
-
     config_t defaults = baked_in_from_macros();
 
     if (!fs_exists("/config.json")) {
@@ -54,7 +53,24 @@ void rc_init() {
         Serial.println("[config] bootstrapped defaults to /config.json");
         return;
     }
-    // TODO: Task 5/6/7 — 加载与回退
+
+    String raw = fs_read("/config.json");
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, raw);
+    if (err) {
+        fs_rename("/config.json", "/config.json.broken");
+        { LOCK; g_runtime = defaults; g_saved = defaults; }
+        rc_save_to_fs();
+        Serial.printf("[config] parse failed (%s), backed up to .broken, restored defaults\n", err.c_str());
+        return;
+    }
+
+    int ver = doc["version"] | 1;   // 缺失 → 1
+    if (ver > 1) Serial.printf("[config] version %d > 1, parsing as v1\n", ver);
+
+    config_t merged = defaults;
+    apply_json_to_config(doc.as<JsonObject>(), merged);
+    { LOCK; g_runtime = merged; g_saved = merged; }
 }
 config_t rc_get_snapshot() { LOCK; return g_runtime; }
 bool rc_set_from_json(const JsonObject&) { return false; /* TODO Task 7 */ }

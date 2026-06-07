@@ -50,10 +50,36 @@ void test_merge_clamps_out_of_range() {
     TEST_ASSERT_EQUAL_DOUBLE(120.0, out.geom.theta0_deg);
 }
 
+void test_rc_init_loads_well_formed() {
+    fs_write_string("/config.json", "{\"ctrl\":{\"kp_x\":12.5}}");
+    rc_init();
+    config_t s = rc_get_snapshot();
+    TEST_ASSERT_EQUAL_DOUBLE(12.5, s.ctrl.kp_x);
+    TEST_ASSERT_EQUAL_DOUBLE(GEOM_R_PLATE, s.geom.r_plate_mm);  // 未提及字段 → 默认
+}
+
+void test_rc_init_handles_corrupt_json() {
+    fs_write_string("/config.json", "{not valid json");
+    rc_init();
+    TEST_ASSERT_TRUE(fs_exists("/config.json.broken"));
+    config_t s = rc_get_snapshot();
+    TEST_ASSERT_EQUAL_DOUBLE(GEOM_R_PLATE, s.geom.r_plate_mm);  // 默认
+}
+
+void test_rc_init_treats_missing_version_as_v1() {
+    // 不带 version 字段，应正常加载
+    fs_write_string("/config.json", "{\"ctrl\":{\"ki_x\":0.3}}");
+    rc_init();
+    TEST_ASSERT_EQUAL_DOUBLE(0.3, rc_get_snapshot().ctrl.ki_x);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_baked_in_matches_macros);
     RUN_TEST(test_rc_init_bootstraps_when_missing);
     RUN_TEST(test_merge_clamps_out_of_range);
+    RUN_TEST(test_rc_init_loads_well_formed);
+    RUN_TEST(test_rc_init_handles_corrupt_json);
+    RUN_TEST(test_rc_init_treats_missing_version_as_v1);
     return UNITY_END();
 }
