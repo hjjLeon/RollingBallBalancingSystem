@@ -15,6 +15,7 @@
 #include <esp_partition.h>
 #include <freertos/task.h>
 #include "bundle_format.h"
+#include "runtime_config.h"
 
 // === CPU 使用率跟踪（idle hook 方式） ===
 static volatile unsigned long idle_tick_core0 = 0;
@@ -611,6 +612,50 @@ static void handle_api_ota_reboot(WebServer& server) {
     ESP.restart();
 }
 
+// --- 运行时配置 API ---
+static void handle_api_config_get(WebServer& server) {
+    JsonDocument doc = rc_to_json();
+    String out; serializeJson(doc, out);
+    server.send(200, "application/json", out);
+}
+
+static void handle_api_config_patch(WebServer& server) {
+    String body = server.arg("plain");
+    JsonDocument doc;
+    if (deserializeJson(doc, body) || !doc.is<JsonObject>()) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad json\"}");
+        return;
+    }
+    rc_set_from_json(doc.as<JsonObject>());
+    JsonDocument resp;
+    resp["ok"] = true;
+    resp["dirty"] = rc_is_dirty();
+    String out; serializeJson(resp, out);
+    server.send(200, "application/json", out);
+}
+
+static void handle_api_config_save(WebServer& server) {
+    if (!rc_save_to_fs()) {
+        server.send(500, "application/json", "{\"ok\":false,\"error\":\"fs write failed\"}");
+        return;
+    }
+    server.send(200, "application/json", "{\"ok\":true}");
+}
+
+static void handle_api_config_reset(WebServer& server) {
+    rc_reset_to_defaults();
+    JsonDocument resp;
+    resp["ok"] = true;
+    resp["dirty"] = rc_is_dirty();
+    String out; serializeJson(resp, out);
+    server.send(200, "application/json", out);
+}
+
+static void handle_api_config_revert(WebServer& server) {
+    rc_revert_to_saved();
+    server.send(200, "application/json", "{\"ok\":true,\"dirty\":false}");
+}
+
 // --- 统一注册 ---
 void web_api_register(WebServer& server) {
     server.on("/api/sysinfo", HTTP_GET, [&server]() {
@@ -651,4 +696,9 @@ void web_api_register(WebServer& server) {
     server.on("/api/ota/reboot", HTTP_POST, [&server]() {
         handle_api_ota_reboot(server);
     });
+    server.on("/api/config", HTTP_GET,  [&server](){ handle_api_config_get(server); });
+    server.on("/api/config", HTTP_POST, [&server](){ handle_api_config_patch(server); });
+    server.on("/api/config/save",   HTTP_POST, [&server](){ handle_api_config_save(server); });
+    server.on("/api/config/reset",  HTTP_POST, [&server](){ handle_api_config_reset(server); });
+    server.on("/api/config/revert", HTTP_POST, [&server](){ handle_api_config_revert(server); });
 }
