@@ -38,11 +38,13 @@ static unsigned long last_wall_ticks = 0;
 static unsigned long last_idle_sum = 0;
 
 // === 校准心跳 ===
-unsigned long g_last_calib_heartbeat_ms = 0;    // 上次 servo/test 调用时刻
-unsigned long g_last_calib_hb_value_ms = 2000;  // 客户端要求的心跳间隔（默认 2s）
+volatile unsigned long g_last_calib_heartbeat_ms = 0;    // 上次 servo/test 调用时刻
+volatile unsigned long g_last_calib_hb_value_ms = 2000;  // 客户端要求的心跳间隔（默认 2s）
 
-// === TEMPORARY STUB（Task 7 删除） ===
-// 真实实现在 tasks.cpp，本 Task 末加 stub 让编译过。
+// === TEMPORARY STUB（Task 7 必须删除整个 block） ===
+// Task 7 会在 src/tasks.cpp 加真实现 `void pid_reset_i_request() { g_reset_i_pending = true; }`（非 static, 外部链接）。
+// 本 stub 是 static 内部链接，会遮蔽外部同名符号导致 web_api.cpp handler 仍调 no-op。
+// 解决：删除以下 2 行 stub 定义（不是只删注释）。
 static void pid_reset_i_request() {}
 
 // 返回 0–100 的 CPU 使用率百分比；首次调用返回 -1
