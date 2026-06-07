@@ -13,6 +13,7 @@
 #include <WiFi.h>
 #include <Update.h>
 #include <esp_partition.h>
+#include <freertos/task.h>
 #include "bundle_format.h"
 
 // === CPU 使用率跟踪（idle hook 方式） ===
@@ -467,6 +468,12 @@ static void handle_api_ota_update(WebServer& server) {
 
         if (g_is_bundle) {
             // 当前 chunk 可能横跨 fw/fs 边界
+            // esp_partition_write 对一个未擦除的 sector 写入时, 内部会
+            // 触发擦除, 单次大块会卡数百毫秒, 累计可达数秒, 加上
+            // web 任务独占 CPU 0, IDLE0 拿不到调度, TWDT 直接 reboot。
+            // 这里把 fs 区单次写入限制在一个 flash sector (4KB) 以内,
+            // 并在每个 chunk 写完后 yield 一次, 让 IDLE0 喂狗。
+            const size_t OTA_FS_CHUNK_MAX = 4096;  // 一个 flash sector
             while (remaining > 0) {
                 if (g_payload_consumed < g_fw_size) {
                     // 仍在 fw 区
@@ -492,6 +499,7 @@ static void handle_api_ota_update(WebServer& server) {
                     size_t in_fs_offset = g_payload_consumed - g_fw_size;
                     size_t in_fs_remaining = g_fs_size - in_fs_offset;
                     size_t chunk = (remaining < in_fs_remaining) ? remaining : in_fs_remaining;
+                    if (chunk > OTA_FS_CHUNK_MAX) chunk = OTA_FS_CHUNK_MAX;
                     if (esp_partition_write(g_fs_part, in_fs_offset, p, chunk) != ESP_OK) {
                         Serial.printf("[ota] FATAL: esp_partition_write failed at fs_offset=%u chunk=%u\n",
                                       (unsigned)in_fs_offset, (unsigned)chunk);
@@ -504,6 +512,11 @@ static void handle_api_ota_update(WebServer& server) {
                     remaining -= chunk;
                     g_payload_consumed += chunk;
                 }
+                // 阶段 2 有进展, 重置看门狗时间戳
+                g_last_chunk_millis = millis();
+                // 关键: yield 给 IDLE0, 否则 TWDT (默认 5s) 会 reboot
+                vTaskDelay(0);
+                Serial.printf("[ota] yield at %u bytes\n", (unsigned)g_payload_consumed);
             }
             // 节流进度日志
             if (g_payload_consumed - g_last_logged_consumed >= OTA_LOG_INTERVAL) {
