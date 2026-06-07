@@ -27,6 +27,9 @@ struct config_t {
     } state;
 };
 
+// 静态方法式 helper：从 config.h 宏生成默认 config_t（也供测试用）
+config_t baked_in_from_macros();
+
 // 启动调用，加载 /config.json 或注入默认
 void rc_init();
 
