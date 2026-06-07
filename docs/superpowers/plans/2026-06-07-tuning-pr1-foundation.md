@@ -4,7 +4,7 @@
 
 **Goal:** 把现有 `src/config.h` 里 19 项可调宏迁移到运行时配置层，提供 LittleFS 持久化 + 宽松回退 + REST API + Web 「设置」页（含三 tab 骨架与系统 tab 全功能）。完成后用户能通过 Web 调整 6 项 STATE 阈值并持久化，PID/几何 tab 是占位（按钮 disabled），等 PR 2。
 
-**Architecture:** 新 `lib/runtime_config/` 模块用 mutex 保护 `g_runtime` 与 `g_saved` 两份 `config_t`。控制循环每帧调 `rc_get_snapshot()` 拷一份到栈。后端新增 4 个 `/api/config*` 端点（GET/POST patch/POST save/POST revert/POST reset）。前端新 `panel_settings.htm` 用 div 显隐切换三 tab，dirty 状态本地追踪。同时把现有 `SystemState::CALIBRATE`（暖机过渡态）重命名为 `WARMUP`，给 PR 2 的"手动校准"`CALIBRATION` 让位。
+**Architecture:** 新 `lib/runtime_config/` 模块用 mutex 保护 `g_runtime` 与 `g_saved` 两份 `config_t`。控制循环每帧调 `rc_get_snapshot()` 拷一份到栈。后端新增 5 个 `/api/config*` 端点（GET / POST patch / POST save / POST reset / POST revert）。前端新 `panel_settings.htm` 用 div 显隐切换三 tab，dirty 状态本地追踪。同时把现有 `SystemState::CALIBRATE`（暖机过渡态）重命名为 `WARMUP`，给 PR 2 的"手动校准"`CALIBRATION` 让位。
 
 **Tech Stack:** ESP32 Arduino + FreeRTOS、ArduinoJson v7、LittleFS、Unity（native test）、Vanilla JS、CSS。
 
@@ -271,7 +271,7 @@ Expected: build 通过；如 native 可跑，测试通过。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add lib/runtime_config/runtime_config.cpp test/native/
+git add lib/runtime_config/runtime_config.cpp test/test_runtime_config/
 git commit -m "feat(rc): baked_in_from_macros derives config_t from config.h"
 ```
 
@@ -326,7 +326,7 @@ Expected: 通过。
 - [ ] **Step 4: 提交**
 
 ```bash
-git add lib/runtime_config/runtime_config.cpp test/native/
+git add lib/runtime_config/runtime_config.cpp test/test_runtime_config/
 git commit -m "feat(rc): rc_init bootstraps defaults when /config.json missing"
 ```
 
@@ -474,7 +474,7 @@ void rc_init() {
         return;
     }
 
-    String raw = fs_read_string("/config.json");
+    String raw = fs_read("/config.json");
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, raw);
     if (err) {
