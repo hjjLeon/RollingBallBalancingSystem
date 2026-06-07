@@ -11,9 +11,11 @@ firmware_bundled.bin, 供 Web OTA 单文件升级使用。
 """
 import argparse
 import os
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 # 让 emoji 输出在 Windows GBK 终端也能正确打印 (不破坏 PIO 的 stdout 重定向)
@@ -69,14 +71,21 @@ def make_bundle(firmware_path: str, littlefs_path: str, output_path: str) -> int
         crc,
     )
 
-    tmp_path = output_path + ".tmp"
+    # 在系统临时目录里建 .tmp, 避免和 PIO build 目录的 AV/索引器锁冲突
+    # (Windows 下 .pio/build/ 经常被 Defender 实时扫描短暂占住, 直接在同目录
+    # 写 .tmp 会被 Access Denied; 用 %TEMP% 绕过, 最后再 os.replace 回去)。
+    tmp_fd, tmp_path = tempfile.mkstemp(prefix="firmware_bundled.", suffix=".tmp")
     try:
-        with open(tmp_path, "wb") as f:
+        with os.fdopen(tmp_fd, "wb") as f:
             f.write(header)
             f.write(fw_data)
             f.write(fs_data)
             f.flush()
-            os.fsync(f.fileno())
+            try:
+                os.fsync(f.fileno())
+            except (AttributeError, OSError):
+                # Windows: os.fsync 在某些 file object 上不可用/不必要
+                pass
         # 自检: 重读, 验证 CRC
         with open(tmp_path, "rb") as f:
             content = f.read()
@@ -84,10 +93,30 @@ def make_bundle(firmware_path: str, littlefs_path: str, output_path: str) -> int
         if actual_crc != crc:
             os.remove(tmp_path)
             raise RuntimeError(f"CRC32 自检失败: 期望 {crc:#010x}, 实际 {actual_crc:#010x}")
-        os.replace(tmp_path, output_path)
+        # 用 shutil.move (而不是 os.replace):
+        #   1. 跨卷 (例如 %TEMP% 在 C:, project 在 D:) 时 os.replace 报
+        #      ERROR_NOT_SAME_DEVICE (17); shutil.move 会回退到 copy+delete。
+        #   2. 目标被 AV/索引器短暂占住时, 重试几次。
+        last_err = None
+        for attempt in range(5):
+            try:
+                shutil.move(tmp_path, output_path)
+                last_err = None
+                break
+            except (PermissionError, OSError) as e:
+                last_err = e
+                import time as _time
+                _time.sleep(0.5 * (attempt + 1))
+        if last_err is not None:
+            raise RuntimeError(
+                f"shutil.move 失败 (目标被占用?): {output_path}: {last_err}"
+            )
     except Exception:
         if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
         raise
 
     return HEADER_SIZE + fw_size + fs_size
@@ -109,31 +138,189 @@ def main_cli() -> int:
         return 1
 
 
-def run_pio_buildfs(project_dir: str, env_name: str = "esp32cam") -> str:
-    """在 PIO 工程目录主动调用 `pio run -e <env> -t buildfs`。
-    返回 littlefs.bin 路径。"""
-    # 产物路径 (与 PlatformIO 默认一致)
+# === mklittlefs 工具路径与默认 LittleFS 参数 ===
+# 这些常量匹配 PIO espressif32 平台 (__fetch_fs_size + DataToBin) 对 littlefs 的
+# 内部调用: FS_PAGE=0x100=256, FS_BLOCK=0x1000=4096, FS_SIZE 取分区表 (默认
+# 0x20000=128KB, 对应 min_spiffs.csv 的 spiffs/littlefs 分区)。
+#
+# 直接调 mklittlefs 而不再 `pio run -t buildfs` 的原因: buildfs target 会重建
+# .pio/build/<env>/, 把 firmware.bin 干掉; 我们的 hook 在 firmware.bin 构建
+# *之后* 调度, 重新调 buildfs 就会自伤 (firmware 不存在 → RuntimeError)。
+_LITTLEFS_PAGE_SIZE = 256
+_LITTLEFS_BLOCK_SIZE = 4096
+_LITTLEFS_DEFAULT_SIZE = 0x20000  # 128KB, min_spiffs.csv 的 spiffs 分区
+
+
+def _find_mklittlefs() -> str:
+    """定位 mklittlefs(.exe) 绝对路径。
+
+    查找顺序:
+      1. ~/.platformio/packages/tool-mklittlefs/mklittlefs[.exe]
+      2. PATH 上的 mklittlefs
+    """
+    candidates = []
+    home = os.path.expanduser("~")
+    pkg_dir = os.path.join(home, ".platformio", "packages", "tool-mklittlefs")
+    for name in ("mklittlefs.exe", "mklittlefs"):
+        candidates.append(os.path.join(pkg_dir, name))
+    candidates.append("mklittlefs")
+
+    for c in candidates:
+        if os.path.isabs(c):
+            if os.path.isfile(c):
+                return c
+        else:
+            found = shutil.which(c)
+            if found:
+                return found
+    raise RuntimeError(
+        "找不到 mklittlefs: 期望在 ~/.platformio/packages/tool-mklittlefs/ "
+        "或 PATH 上"
+    )
+
+
+def _parse_partitions_for_fs(partitions_csv: str, filesystem: str = "littlefs"):
+    """从分区表 CSV 解析 filesystem 分区大小。
+
+    参考 PIO espressif32 builder/main.py 的 _parse_partitions + __fetch_fs_size。
+    找到 type=data 且 subtype=spiffs|littlefs|fat 的分区, 返回 size (int, bytes)。
+    若找不到, 返回 None (调用方决定是否回退到默认值)。"""
+    subtype_aliases = {
+        "littlefs": ("littlefs",),
+        "spiffs": ("spiffs",),
+        "fatfs": ("fat", "fatfs"),
+    }
+    wanted = subtype_aliases.get(filesystem, (filesystem,))
+    if not os.path.isfile(partitions_csv):
+        return None
+    try:
+        with open(partitions_csv, "r", encoding="utf-8") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) < 5:
+                    continue
+                # Name, Type, SubType, Offset, Size[, Flags]
+                _name, ptype, psubtype, _offset, psize = parts[:5]
+                if ptype == "data" and psubtype in wanted:
+                    return int(psize, 16) if psize.startswith("0x") else int(psize, 0)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _resolve_fs_size(project_dir: str, env_name: str) -> int:
+    """解析 FS 分区大小。
+
+    优先级:
+      1. 解析 $BUILD_DIR/../partitions.bin 对应的 CSV (由 board_build.partitions
+         决定; PlatformIO 在构建时把 .pio/build/<env>/partitions.bin 拷贝自
+         <framework>/tools/partitions/<board_build.partitions>)。
+      2. 回退到 _LITTLEFS_DEFAULT_SIZE (128KB), 匹配 min_spiffs.csv。
+    """
+    # Board config: PlatformIO 解析的 board_build.partitions 是相对 framework
+    # 目录的 CSV, 但 .pio/build/<env>/partitions.bin 是已生成的二进制版本, 不
+    # 适用。直接读 platformio.ini 的 board_build.partitions 字段, 然后到
+    # framework-arduinoespressif32/tools/partitions/ 找同名 CSV。
+    partitions_csv_name = None
+    ini_path = os.path.join(project_dir, "platformio.ini")
+    if os.path.isfile(ini_path):
+        try:
+            with open(ini_path, "r", encoding="utf-8") as f:
+                in_target = False
+                for line in f:
+                    s = line.strip()
+                    if not s or s.startswith(";"):
+                        continue
+                    if s.startswith("[") and s.endswith("]"):
+                        in_target = s == f"[env:{env_name}]"
+                        continue
+                    if in_target and s.startswith("board_build.partitions"):
+                        # board_build.partitions = min_spiffs.csv
+                        parts = s.split("=", 1)
+                        if len(parts) == 2:
+                            partitions_csv_name = parts[1].strip()
+                        break
+        except OSError:
+            pass
+
+    if partitions_csv_name:
+        fw_partitions = os.path.join(
+            os.path.expanduser("~"),
+            ".platformio",
+            "packages",
+            "framework-arduinoespressif32",
+            "tools",
+            "partitions",
+            partitions_csv_name,
+        )
+        size = _parse_partitions_for_fs(fw_partitions, "littlefs")
+        if size is not None:
+            return size
+
+    return _LITTLEFS_DEFAULT_SIZE
+
+
+def build_littlefs(project_dir: str, env_name: str = "esp32cam") -> str:
+    """直接调用 mklittlefs 生成 littlefs.bin, 不依赖 `pio run -t buildfs`。
+
+    返回 littlefs.bin 绝对路径。这样做避免了 buildfs target 重写
+    .pio/build/<env>/ 把 firmware.bin 干掉的问题 (因为 hook 是在 firmware.bin
+    构建完成 *之后* 调度的, 重新跑 buildfs 会自伤)。
+
+    若 littlefs.bin 已存在 (例如主 run 阶段已经产出), 直接复用, 不重复打包。
+    """
     candidate = os.path.join(project_dir, ".pio", "build", env_name, "littlefs.bin")
-    # 若已存在 (用户在 main run 之前手动跑过 buildfs), 直接返回
-    if os.path.isfile(candidate):
+    if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
         return candidate
-    # 否则主动构建
-    print(f"[bundle] running: pio run -e {env_name} -t buildfs")
+
+    mklittlefs = _find_mklittlefs()
+    data_dir = os.path.join(project_dir, "data")
+    if not os.path.isdir(data_dir):
+        # 没有 data 目录: 不应静默成功, 给出明确错误
+        raise RuntimeError(f"data 目录不存在: {data_dir}")
+    fs_size = _resolve_fs_size(project_dir, env_name)
+
+    print(
+        f"[bundle] running: {mklittlefs} -c {data_dir} "
+        f"-s {fs_size} -p {_LITTLEFS_PAGE_SIZE} -b {_LITTLEFS_BLOCK_SIZE} "
+        f"-- {candidate}"
+    )
+    # mklittlefs 本身是 C++ 工具, 偶尔会有二进制状态输出;
+    # 用 bytes 模式 + errors='replace' 解码, 与原 buildfs 调用一致。
     result = subprocess.run(
-        ["pio", "run", "-e", env_name, "-t", "buildfs"],
-        cwd=project_dir,
+        [
+            mklittlefs,
+            "-c", data_dir,
+            "-s", str(fs_size),
+            "-p", str(_LITTLEFS_PAGE_SIZE),
+            "-b", str(_LITTLEFS_BLOCK_SIZE),
+            "--",
+            candidate,
+        ],
         capture_output=True,
-        text=True,
     )
     if result.returncode != 0:
-        print(result.stdout, file=sys.stderr)
-        print(result.stderr, file=sys.stderr)
+        sys.stderr.write(result.stdout.decode("utf-8", errors="replace"))
+        sys.stderr.write(result.stderr.decode("utf-8", errors="replace"))
         raise RuntimeError(
-            f"pio buildfs 失败 (exit {result.returncode})"
+            f"mklittlefs 失败 (exit {result.returncode}); "
+            f"请检查 data 目录内容 (路径: {data_dir})"
         )
     if not os.path.isfile(candidate):
-        raise RuntimeError(f"buildfs 完成但 littlefs.bin 仍不存在: {candidate}")
+        raise RuntimeError(f"mklittlefs 完成但 littlefs.bin 仍不存在: {candidate}")
     return candidate
+
+
+# 向后兼容: 旧名字 `run_pio_buildfs` 仍可被外部 import, 但已切换到
+# mklittlefs 直调实现。
+def run_pio_buildfs(project_dir: str, env_name: str = "esp32cam") -> str:
+    """DEPRECATED: 旧实现调 `pio run -t buildfs`, 会清掉 firmware.bin。
+    现已重定向到 build_littlefs (直调 mklittlefs)。保留旧名仅为避免破坏
+    任何外部调用方。"""
+    return build_littlefs(project_dir, env_name)
 
 
 def run_pio_hook(target, source, env) -> None:
@@ -151,7 +338,7 @@ def run_pio_hook(target, source, env) -> None:
     if not os.path.isfile(firmware_path) or os.path.getsize(firmware_path) == 0:
         raise RuntimeError(f"firmware.bin 不存在或为空: {firmware_path}")
 
-    littlefs_path = run_pio_buildfs(project_dir, env_name)
+    littlefs_path = build_littlefs(project_dir, env_name)
     size = make_bundle(firmware_path, littlefs_path, output_path)
     # 避免 PIO 终端用 GBK 编码时, emoji 触发 UnicodeEncodeError;
     # 此处用 ASCII-safe 标记, PIO 终端仍能正常显示。
