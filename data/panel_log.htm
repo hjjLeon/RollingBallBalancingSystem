@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="/style.css">
+<div class="panel">
+<h2>日志</h2>
+<div class="log-toolbar">
+    级别 <select id="level-sel" onchange="changeLevel(this.value)">
+        <option value="DEBUG">DEBUG</option>
+        <option value="INFO">INFO</option>
+        <option value="WARN">WARN</option>
+        <option value="ERROR">ERROR</option>
+    </select>
+    <label><input type="checkbox" id="auto-on" onchange="setAutoRefresh(this.checked)"> 自动刷新(2s)</label>
+    <button class="btn" onclick="refreshContent()">刷新</button>
+    <button class="btn" onclick="triggerDownload({url:'/api/logs/download', filename:'log.txt'})">下载</button>
+    <button class="btn btn-danger" onclick="clearLogs()">清空</button>
+    <span class="log-status" id="status">--</span>
+</div>
+<pre class="log-pre" id="log-pre">加载中...</pre>
+<script src="/download.js"></script>
+<script>
+var preEl = document.getElementById('log-pre');
+var statusEl = document.getElementById('status');
+var autoTimer = null;
+
+function refreshContent() {
+    fetch('/api/logs/content').then(function(r) {
+        if (!r.ok) { statusEl.textContent = '无日志文件'; preEl.textContent = ''; return null; }
+        return r.text();
+    }).then(function(t) {
+        if (t === null) return;
+        var nearBottom = (preEl.scrollTop + preEl.clientHeight + 50 >= preEl.scrollHeight);
+        preEl.textContent = t;
+        statusEl.textContent = '已加载 ' + (t.length / 1024).toFixed(1) + ' KB';
+        if (nearBottom) preEl.scrollTop = preEl.scrollHeight;
+    }).catch(function() { statusEl.textContent = '刷新失败'; });
+}
+
+function setAutoRefresh(on) {
+    if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+    if (on) autoTimer = setInterval(refreshContent, 2000);
+}
+
+function clearLogs() {
+    if (!confirm('确认清空所有日志?此操作不可撤销。')) return;
+    fetch('/api/logs/clear', { method: 'POST' }).then(function(r) { return r.json(); }).then(function(j) {
+        if (j.ok) { preEl.textContent = ''; statusEl.textContent = '已加载 0 KB'; }
+        else alert('清空失败: ' + j.error);
+    });
+}
+
+function changeLevel(v) {
+    fetch('/api/logs/level', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ level: v })
+    }).then(function(r) { return r.json(); }).then(function(j) {
+        if (j.ok) statusEl.textContent = '级别已存: ' + j.level;
+        else alert('失败: ' + j.error);
+    });
+}
+
+function loadLevel() {
+    fetch('/api/logs/level').then(function(r) { return r.json(); }).then(function(j) {
+        document.getElementById('level-sel').value = j.level;
+    });
+}
+
+loadLevel();
+refreshContent();
+</script>
+</div>
