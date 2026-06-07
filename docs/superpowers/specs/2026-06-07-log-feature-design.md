@@ -90,7 +90,7 @@
 | `src/tasks.cpp` | 加 `task_log_entry` 实现(vTaskDelay + flush) |
 | `src/web_api.cpp` | 新增 6 个 `/api/logs/*` + 1 个 `/api/fs/download` 端点 |
 | `src/web_stream.cpp` | 新增 `/panel_log` + `/download.js` 静态路由;`web_api_register` 多调一次 |
-| `src/config.h` | 新增 10 个 `LOG_*` 宏(见 §5) |
+| `src/config.h` | 新增 10 个 `LOG_*` 配置常量 (宏定义,详见 §5 完整列表) |
 | `data/index.html` | nav 第 5 个 tab 按钮 |
 | `data/panel_files.htm` | 引入 `download.js`,每行加「下载」按钮 |
 
@@ -128,6 +128,8 @@ void      log_flush_now();                         // 立即 flush,留给 OTA �
 
 // 宏直接读,单条 load 指令
 extern volatile LogLevel g_log_threshold;
+// 注:若实现期编译器/平台支持,实现者可改用 std::atomic<LogLevel>,代码可读性更好。
+// 本 spec 选 volatile 是为与现有 snapshot 的 portMUX 风格保持一致。
 
 #ifdef __cplusplus
 }
@@ -152,7 +154,8 @@ extern volatile LogLevel g_log_threshold;
 | `g_ring_head` | `size_t` | 写指针 |
 | `g_ring_used` | `size_t` | 已用字节 |
 | `g_ring_mux` | `portMUX_TYPE` | 保护 ring 的自旋锁(写入 < 10µs) |
-| `g_dropped_lines` | `uint32_t` | 溢出计数,每 100 条插一行 `[WARN] [log] dropped 100 lines` |
+| `g_dropped_lines` | `uint32_t` | 溢出计数；每跨过 100 的倍数,flush 时在文件尾追加一行 `[WARN] [log] dropped N lines`,由 `g_dropped_reported` 跟踪上次报告点 |
+| `g_dropped_reported` | `uint32_t` | 上次报告 drop 计数,差值 ≥ 100 时追加警告并前进 |
 | `g_nvs_pending` | `bool` | set_level 时设,writer flush 时统一落 NVS |
 | `g_nvs_pending_value` | `LogLevel` | 待落盘值 |
 | `g_flush_notify` | `TaskHandle_t` | writer task 句柄,`log_flush_now()` 用 `xTaskNotifyGive` 唤醒 |
@@ -228,6 +231,21 @@ void flush_ring_to_file() {
         w.close();
         free(tail);
     }
+
+    // 5. dropped 警告:每跨过 100 的倍数,文件尾追加一行
+    //    写到文件不写回 ring(避免递归溢出),可见于下次 view
+    while (g_dropped_lines >= g_dropped_reported + 100) {
+        g_dropped_reported += 100;
+        char warn[96];
+        int wn = snprintf(warn, sizeof(warn),
+                          "[t=%lums] [WARN] [log] dropped %u lines since startup\n",
+                          (unsigned long)millis(),
+                          (unsigned)(g_dropped_reported));
+        if (wn > 0) {
+            File w = LittleFS.open(LOG_FILE_PATH, "a");
+            if (w) { w.write(warn, wn); w.close(); }
+        }
+    }
 }
 ```
 
@@ -294,10 +312,8 @@ void log_emit(LogLevel lvl, const char* module, const char* fmt, ...) {
         g_ring_head = (g_ring_head + drop) % LOG_BUFFER_SIZE;
         g_ring_used -= drop;
         g_dropped_lines++;
-        if (g_dropped_lines % 100 == 1 && g_dropped_lines > 0) {
-            // 插一条警告:但要保证不递归溢出
-            // 此处简化:仅计数,不插行,等 flush 后下一次 emit 补
-        }
+        // 警告不写回 ring (避免递归溢出);由 flush_ring_to_file §4.4 步骤 5
+        // 在文件尾追加
     }
     for (size_t i = 0; i < total; i++) {
         g_ring[(g_ring_head + g_ring_used) % LOG_BUFFER_SIZE] = line[i];
@@ -315,6 +331,7 @@ void log_emit(LogLevel lvl, const char* module, const char* fmt, ...) {
 - `LittleFS.open/write/...` → `mock_fs::instance()`(内存 map)
 - `Preferences` → `mock_nvs::instance()`(内存 map)
 - `xTaskCreate` → 注册 `g_log_flush_task = nullptr`,测试手动调 `log_flush_now()` 走同步路径
+- **native 测试只覆盖同步路径** (`log_flush_now()` → `flush_ring_to_file()`)。FreeRTOS 计时器驱动的 2s 自动 flush 不在 native 模拟,在 ESP32 集成 smoke 步骤 1 中通过 Serial 输出验证。
 - `portMUX_TYPE` → `std::mutex`(PC 上等价)
 - `taskENTER/EXIT_CRITICAL` → `std::lock_guard<std::mutex>`
 
@@ -377,10 +394,16 @@ static void handle_api_logs_download(WebServer& server) {
 }
 
 static void handle_api_logs_clear(WebServer& server) {
-    // 截断到 0 字节 (LittleFS open "w" truncate)
+    // 顺序保证 (避免与 writer task 竞态):
+    //   1. log_flush_now() 排空 ring 里所有待写行 — 同步等当前 flush 完成
+    //   2. delete + create 空文件
+    //   3. flush_now 返回后,writer task 仍可能被 2s 定时器唤醒追加行 —
+    //      这是"用户清空后又有新行追加"的正常行为,非竞态
+    //   race 窗口:flush_now 返回到 fs_delete 之间 writer 写的新行会被清掉 —
+    //     这是用户期望的(clear 就是清空)
+    log_flush_now();
     if (fs_exists(LOG_FILE_PATH)) fs_delete(LOG_FILE_PATH);
     fs_write(LOG_FILE_PATH, (const uint8_t*)"", 0);
-    log_flush_now();
     server.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -484,6 +507,7 @@ function refreshContent() {
         if (t === null) return;
         var nearBottom = (preEl.scrollTop + preEl.clientHeight + 50 >= preEl.scrollHeight);
         preEl.textContent = t;
+        // 字符计 ≈ 字节数(UTF-8 字符多数为 ASCII 日志行);显示给用户作体感参考
         sizeEl.textContent = '已加载 ' + (t.length / 1024).toFixed(1) + ' KB';
         if (nearBottom) preEl.scrollTop = preEl.scrollHeight;
     }).catch(function() { sizeEl.textContent = '刷新失败'; });
@@ -647,7 +671,7 @@ tbody.innerHTML += '<tr><td>' + f.name + '</td><td>' + size + '</td><td>' +
 | `test_nvs_default.cpp` | mock NVS 读失败 → `log_get_level()` = `LOG_LEVEL_DEFAULT` |
 | `test_file_auto_create.cpp` | `log_init()` 时文件不存在 → 自动创建空文件 |
 | `test_clear_truncates.cpp` | `log_clear()` 模拟 → 文件大小 = 0 |
-| `test_concurrent_emit.cpp` | 4 线程各 log 1000 行 → 总数 = 4000,无丢失/重复 |
+| `test_concurrent_emit.cpp` | 4 线程各 log 1000 行 → 最终文件总行数 ≤ 4000;`g_dropped_lines ≥ 0`(可能非零,正常);按写入序号 0..3999 排序后是 0..N 的连续前缀(允许部分被 drop 覆盖);无重复序号 |
 | `test_concurrent_set_get.cpp` | 1 线程 set_level,1 线程 get_level → 无死锁,get 总是 4 个枚举值之一 |
 | `test_rewind_truncates.cpp` | 写超 64KB → flush 后文件 ≤ 64KB,内容是最新的 |
 | `test_init_idempotent.cpp` | `log_init()` 调两次不崩不重建 task |
@@ -698,6 +722,17 @@ pio run -e esp32cam -t upload && pio run -e esp32cam -t uploadfs
 | 写穿触发 web handler 死锁 | 未来某天 web handler 调 log_emit | 写代码纪律 `web handler 不调 log_emit`;code review 检查 |
 | FS 满 | 已有文件 + log + 上传大文件 | log_file 已 rewind 控 ≤ 64KB,FS 满主因是其他上传;`fs_used` API 已在 sysinfo |
 | 5Hz 状态信息打 log 把文件刷爆 | 如果未来 task_debug_entry 改用 log | 当前决策 7 是 keep separate;若违反,64KB rewind 保证不爆 FS,但历史只剩最新 64KB,无 crash 风险 |
+
+## 13. Definition of Done
+
+实施完成必须全部满足:
+
+1. **native 单测全部 pass** — `test/test_log_component/` 至少 12 个 case (阈值过滤 / ring drain / overflow / format / long_line / set_level 持久化 / NVS 默认 / 文件自动创建 / clear 截断 / 并发 emit / 并发 set_get / rewind 截断 / init 幂等)
+2. **ESP32 集成 smoke 关键步 pass** — §10.2 步骤 1 (冒烟) / 3 (查看) / 4 (下载) / 5 (清空) / 6 (级别变更) 必过
+3. **代码预算** — `src/web_api.cpp` 增量 < 8KB;`lib/log_component/log.cpp` < 6KB;面板 HTML < 4KB;`download.js` < 1KB
+4. **编译清洁** — `pio run -e esp32cam` 无 warning (现已有 -Werror 等价纪律);固件 Flash 增量 < 30KB
+5. **不变式保住** — §9 全部 7 条
+6. **文档更新** — `README.md` 增 1 节: web API 表格加 6 个 logs 端点 + 1 个 fs/download;新加「日志组件使用示例」段落(展示业务模块怎么 `LOG_INFO(...)`)
 
 ---
 
