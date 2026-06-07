@@ -3,11 +3,12 @@
 #include <cmath>
 #include "config.h"
 
-void control_inverse_kinematics(double alpha_x, double alpha_y, double angles_deg[3]) {
+void control_inverse_kinematics(double alpha_x, double alpha_y,
+                                const config_t& cfg, double angles_deg[3]) {
     // 见 spec §9
-    const double R = GEOM_R_PLATE;
-    const double r = GEOM_R_ARM;
-    const double theta0 = GEOM_THETA0;
+    const double R = cfg.geom.r_plate_mm;
+    const double r = cfg.geom.r_arm_mm;
+    const double theta0 = cfg.geom.theta0_deg;
 
     double dh[3];
     dh[0] =  R * alpha_x;
@@ -47,6 +48,9 @@ void PID::reset() {
     last_deriv_ = 0;
     first_update_ = true;
 }
+
+void PID::set_gains(double kp, double ki, double kd) { kp_=kp; ki_=ki; kd_=kd; }
+void PID::set_limits(double mn, double mx) { out_min_=mn; out_max_=mx; }
 
 double PID::update(double setpoint, double measured, double dt) {
     double error = setpoint - measured;

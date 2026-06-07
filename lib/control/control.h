@@ -1,7 +1,10 @@
 #pragma once
 
+#include "runtime_config.h"
+
 // 逆运动学：板倾角 (alpha_x, alpha_y) [rad] → 3 个舵机角度 [度]
-void control_inverse_kinematics(double alpha_x, double alpha_y, double angles_deg[3]);
+void control_inverse_kinematics(double alpha_x, double alpha_y,
+                                const config_t& cfg, double angles_deg[3]);
 
 // 正运动学：3 个舵机角度 [度] → 板倾角 (alpha_x, alpha_y) [rad]
 void control_forward_kinematics(const double angles_deg[3], double& alpha_x, double& alpha_y);
@@ -11,6 +14,8 @@ public:
     PID(double kp, double ki, double kd, double out_min, double out_max, double lpf_alpha);
     double update(double setpoint, double measured, double dt);
     void reset();
+    void set_gains(double kp, double ki, double kd);
+    void set_limits(double out_min, double out_max);
 private:
     double kp_, ki_, kd_;
     double out_min_, out_max_;
