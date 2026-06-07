@@ -77,6 +77,18 @@ static void handle_upload_js() {
     serve_static_file("/upload.js");
 }
 
+// --- /lib/* 通配路由（uPlot 等 vendor 资源） ---
+// 把请求路径 /lib/foo.css 映射到 LittleFS 上的 /foo.css
+static void handle_lib_assets() {
+    String path = server.uri();   // e.g. "/lib/uPlot.min.css"
+    if (!path.startsWith("/lib/")) {
+        server.send(404, "text/plain", "Not Found");
+        return;
+    }
+    String fs_path = "/" + path.substring(5);  // strip "/lib/"
+    serve_static_file(fs_path.c_str());
+}
+
 // --- MJPEG 流（保持现有实现） ---
 static size_t jpg_write_cb(void* arg, size_t index, const void* data, size_t len) {
     (void)index;
@@ -135,6 +147,8 @@ void web_stream_start() {
     server.on("/download.js", handle_download_js);
     server.on("/style.css", handle_style);
     server.on("/upload.js", handle_upload_js);
+    server.on("/lib/uPlot.iife.min.js", handle_lib_assets);
+    server.on("/lib/uPlot.min.css", handle_lib_assets);
     server.on("/stream", handle_stream);
 
     // API 路由
