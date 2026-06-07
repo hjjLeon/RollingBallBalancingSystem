@@ -162,7 +162,7 @@ void log_emit(LogLevel lvl, const char* module, const char* fmt, ...) {
             g_dropped_lines++;
         }
         for (size_t i = 0; i < total; i++) {
-            g_ring[(g_ring_head + g_ring_used) % sizeof(g_ring)] = line[i];
+            g_ring[(g_ring_head + g_ring_used + i) % sizeof(g_ring)] = line[i];
         }
         g_ring_used += total;
     }

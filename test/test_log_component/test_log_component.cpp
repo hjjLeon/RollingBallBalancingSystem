@@ -1,4 +1,5 @@
 #include <unity.h>
+#include <cstring>
 #include "log.h"
 #include "log_native.h"
 
@@ -55,8 +56,8 @@ void test_ring_drain(void) {
     TEST_ASSERT_NOT_NULL(p0);
     TEST_ASSERT_NOT_NULL(p5);
     TEST_ASSERT_NOT_NULL(p9);
-    TEST_ASSERT_LESS_THAN(p0, p5);  // 0 在 5 前
-    TEST_ASSERT_LESS_THAN(p5, p9);  // 5 在 9 前
+    TEST_ASSERT_LESS_THAN(p5, p0);  // 0 在 5 前: p0 实际值 < p5 阈值
+    TEST_ASSERT_LESS_THAN(p9, p5);  // 5 在 9 前
 }
 
 void test_ring_overflow(void) {
@@ -119,6 +120,14 @@ void test_nvs_default(void) {
     TEST_ASSERT_EQUAL(LOG_INFO, log_get_level());  // 默认 INFO
 }
 
+void test_file_auto_create(void) {
+    log_native_reset_all();
+    TEST_ASSERT_FALSE(log_native_fs_exists("/log.txt"));
+    log_init();
+    TEST_ASSERT_TRUE(log_native_fs_exists("/log.txt"));
+    TEST_ASSERT_EQUAL(0, log_native_fs_size("/log.txt"));
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
@@ -128,5 +137,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_long_line);
     RUN_TEST(test_set_level_persists);
     RUN_TEST(test_nvs_default);
+    RUN_TEST(test_file_auto_create);
     return UNITY_END();
 }
