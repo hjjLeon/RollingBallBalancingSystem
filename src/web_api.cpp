@@ -479,22 +479,40 @@ static void handle_api_ota_update(WebServer& server) {
                     // 仍在 fw 区
                     size_t in_fw = g_fw_size - g_payload_consumed;
                     size_t chunk = (remaining < in_fw) ? remaining : in_fw;
-                    if (Update.write(p, chunk) != chunk) {
-                        Serial.printf("[ota] FATAL: Update.write failed at fw_offset=%u chunk=%u\n",
-                                      (unsigned)(g_payload_consumed), (unsigned)chunk);
+                    // Update.write 在成功时返回写入字节数, 部分写/失败时可能 < chunk。
+                    // 之前用 != chunk 的方式会忽略"短写": g_payload_consumed 仍按 chunk 累加,
+                    // 后续就会越过 fw/fs 边界, 进入 fs 分支后 in_fs_offset/remaining
+                    // size_t 下溢, esp_partition_write 越界 offset 静默失败, 死循环。
+                    size_t written = Update.write(p, chunk);
+                    if (written != chunk) {
+                        Serial.printf("[ota] FATAL: Update.write returned %u (expected %u) at fw_offset=%u\n",
+                                      (unsigned)written, (unsigned)chunk, (unsigned)g_payload_consumed);
                         g_ota_msg = "固件写入失败";
                         Update.abort();
                         ota_camera_resume();
                         return;
                     }
-                    p += chunk;
-                    remaining -= chunk;
-                    g_payload_consumed += chunk;
+                    p += written;
+                    remaining -= written;
+                    g_payload_consumed += written;
                 } else {
                     // 进入 fs 区
                     if (!g_crossed_boundary) {
                         g_crossed_boundary = true;
                         Serial.println("[ota] crossing to fs region");
+                    }
+                    // 防御: 如果 fw 区被多写了几字节 (Update.write 短写/累加 bug/打包工具
+                    // 报头错误), 不应跨过 fw+fs 总长。size_t 下溢会变成巨大数, 让
+                    // esp_partition_write 越界 offset 静默失败, 死循环。
+                    if (g_payload_consumed > g_fw_size + g_fs_size) {
+                        Serial.printf("[ota] FATAL: consumed %u exceeds fw+fs=%u (overshoot=%u)\n",
+                                      (unsigned)g_payload_consumed,
+                                      (unsigned)(g_fw_size + g_fs_size),
+                                      (unsigned)(g_payload_consumed - g_fw_size - g_fs_size));
+                        g_ota_msg = "上传字节数超界";
+                        Update.abort();
+                        ota_camera_resume();
+                        return;
                     }
                     size_t in_fs_offset = g_payload_consumed - g_fw_size;
                     size_t in_fs_remaining = g_fs_size - in_fs_offset;
