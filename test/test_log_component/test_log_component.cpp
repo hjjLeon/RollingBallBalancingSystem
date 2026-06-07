@@ -1,6 +1,8 @@
 #include <unity.h>
 #include <cstring>
 #include <thread>
+#include <atomic>
+#include <chrono>
 #include "log.h"
 #include "log_native.h"
 
@@ -211,6 +213,33 @@ void test_concurrent_emit(void) {
     TEST_ASSERT_NOT_NULL(strstr(c, "[3-0999]"));
 }
 
+void test_concurrent_set_get(void) {
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+
+    std::atomic<bool> stop{false};
+    auto setter = [&stop]() {
+        int i = 0;
+        while (!stop) {
+            log_set_level((LogLevel)(i % 4));
+            i++;
+        }
+    };
+    auto getter = [&stop]() {
+        while (!stop) {
+            LogLevel l = log_get_level();
+            TEST_ASSERT(l >= LOG_DEBUG && l <= LOG_ERROR);
+        }
+    };
+
+    std::thread t1(setter);
+    std::thread t2(getter);
+    std::thread t3(getter);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    stop = true;
+    t1.join(); t2.join(); t3.join();
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
@@ -224,5 +253,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_clear_truncates);
     RUN_TEST(test_rewind_truncates);
     RUN_TEST(test_concurrent_emit);
+    RUN_TEST(test_concurrent_set_get);
     return UNITY_END();
 }
