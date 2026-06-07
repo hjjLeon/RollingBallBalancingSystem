@@ -249,7 +249,7 @@ rc_init():
 - `test/test_state/test_state.cpp`：同样改
 - `README.md`：状态机示意改名
 - 已归档的 spec/plan 文档（`docs/superpowers/specs/2026-06-06-ball-balancing-system-design.md`、`docs/superpowers/plans/2026-06-06-ball-balancing-system.md`）**不动**——它们是历史记录，重命名会破坏 git blame 含义
-- 前端 `panel_status.htm`：当前用 `s.state === 'BALANCE'` / `'FAULT'` 判断徽章 class，未引用 `'CALIBRATE'` 字符串，但若用户曾依赖 `'CALIBRATE'` 显示，重命名后将变 `'WARMUP'`（这是预期改动，不需特别迁移）
+- 前端 `panel_status.htm`：grep 验证当前无 `'CALIBRATE'` 字符串引用（PR 1 实施前再确认一次）；状态徽章 class 当前只判断 `'BALANCE'` / `'FAULT'`，其他状态走默认 `badge-other` 分支，重命名透明
 
 **新增 `CALIBRATION`（PR 2 范围）：**
 
@@ -295,8 +295,8 @@ enum class SystemState {
      ```
    - `timeout_ms = max(client_hb × 2, 5000)`。客户端 `hb: 2000` → timeout = 5000 ms。1.5s keep-alive 安全覆盖。
    - 网络断开 / 浏览器关页 / 客户端崩溃 → 5s 后自动 exit。
-   - `g_last_calib_heartbeat_ms` 作为 `static` 变量住在 `src/web_api.cpp`，**仅在 PR 2 引入**，不属于 `lib/runtime_config/` 或 `lib/trace/`。
-4. **校准模式下机械参数表单锁定**：进入 CALIBRATION 后，前端机械 tab 的 4 个数值输入框全部 `disabled` + tooltip "退出校准后可编辑"。理由：若用户在校准时改 `θ₀`，已发出的 angle 命令仍按旧 θ₀ 范围 clamp（后端取 snapshot 是异步的），且滑块限位也要重算，状态空间复杂。锁定是最简且无意外的处理。其他 tab（PID、系统）字段不锁。
+   - `g_last_calib_heartbeat_ms` 是 file-scope 全局（**非 `static`** —— `static` 会限内部链接，无法跨翻译单元）于 `src/web_api.cpp` 定义，`extern unsigned long g_last_calib_heartbeat_ms;` 声明于 `src/web_api.h`，`src/tasks.cpp` `#include "web_api.h"` 后即可读。**仅在 PR 2 引入**，不属于 `lib/runtime_config/` 或 `lib/trace/`。
+4. **校准模式下机械参数表单锁定**：进入 CALIBRATION 后，前端机械 tab 的 4 个数值输入框全部 `disabled` + tooltip "退出校准后可编辑"。理由：滑块范围 `[θ₀-30, θ₀+30]` 依赖当前 `θ₀`，若校准期间 `θ₀` 变化滑块需重算，会引入双状态来源（"已应用 θ₀" vs "滑块限位"），状态空间复杂。锁定是最简且无意外的处理。其他 tab（PID、系统）字段不锁。
 5. **服务端日志**：每次进入/退出 CALIBRATION 在 Serial 打日志。
 
 ### 4.5 `POST /api/pid/reset_i`
@@ -605,7 +605,7 @@ function onRevertClick() {
 | P2.1 | 新模块 `lib/trace/`（含 `static SemaphoreHandle_t trace_mtx`） | `trace.{h,cpp}` | ~100 行 |
 | P2.2 | `state` 加 `CALIBRATION` enum + transition 旁路 | `lib/state/state.{h,cpp}` | ~20 行 |
 | P2.3 | `tasks.cpp`：控制循环 CALIBRATION 分支 + `trace_push()` + 每帧检查心跳超时（读 `g_last_calib_heartbeat_ms`） | `src/tasks.cpp` | ~40 行 |
-| P2.4 | API `/api/trace`, `/calibrate/{enter,exit}`, `/servo/test`, `/pid/reset_i`；定义 `static unsigned long g_last_calib_heartbeat_ms` 于 `web_api.cpp`，`extern` 给 `tasks.cpp` 读 | `src/web_api.cpp`, `src/web_api.h` | ~150 行 |
+| P2.4 | API `/api/trace`, `/calibrate/{enter,exit}`, `/servo/test`, `/pid/reset_i`；在 `src/web_api.cpp` 定义 file-scope `unsigned long g_last_calib_heartbeat_ms`（非 `static`），`src/web_api.h` 加 `extern` 声明，`src/tasks.cpp` include 后读 | `src/web_api.cpp`, `src/web_api.h` | ~150 行 |
 | P2.5 | uPlot 库 vendor in | `data/lib/uplot.min.{js,css}` | 43 KB 二进制 |
 | P2.6 | `panel_settings.htm` 机械 tab 含校准 UI（含 CALIBRATION 状态下机械参数锁定逻辑） | `data/panel_settings.htm` | +200 行 |
 | P2.7 | `panel_settings.htm` PID tab 含 9 字段 + 三图 + 窗口 + 暂停 + 复位积分 | `data/panel_settings.htm` | +250 行 |
