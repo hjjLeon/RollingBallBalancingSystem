@@ -168,3 +168,36 @@ input[type="file"] { margin-right: 8px; color: #e0e0e0; }
     0%, 100% { opacity: 1; }
     50% { opacity: 0.5; }
 }
+
+/* === 设置页 === */
+.settings-root { padding: 12px; }
+.settings-topbar {
+    position: sticky; top: 0; background: #1a1a2e; border-bottom: 1px solid #333;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 8px 0; margin-bottom: 12px; z-index: 10;
+}
+.tab-buttons { display: flex; gap: 4px; }
+.tab-btn {
+    padding: 6px 14px; background: #2a2a3e; border: 1px solid #444;
+    border-radius: 4px 4px 0 0; cursor: pointer; font-size: 13px; color: #e0e0e0;
+}
+.tab-btn.active { background: #4a90e2; color: #fff; border-color: #4a90e2; }
+.tab-pane { padding: 8px 0; }
+.tab-pane.hidden { display: none; }
+
+.topbar-right { display: flex; align-items: center; gap: 8px; }
+#dirty-badge {
+    color: #e67e22; font-weight: bold; font-size: 13px;
+    padding: 4px 8px; background: #3a2e1a; border-radius: 4px;
+}
+#dirty-badge.hidden { display: none; }
+
+.cfg-table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+.cfg-table th { text-align: left; padding: 6px 12px; font-weight: normal; color: #aaa; }
+.cfg-table td { padding: 4px 8px; }
+.cfg-table input[type=number] { width: 100px; padding: 4px 6px; font-family: monospace;
+                                 background: #2a2a3e; color: #e0e0e0; border: 1px solid #444; border-radius: 3px; }
+.cfg-table .range { color: #888; font-size: 12px; }
+
+.action-row { display: flex; gap: 8px; margin-bottom: 12px; }
+.placeholder { color: #888; font-style: italic; padding: 24px; text-align: center; background: #222; border-radius: 4px; }
