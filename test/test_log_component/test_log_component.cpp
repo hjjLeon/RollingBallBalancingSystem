@@ -128,6 +128,27 @@ void test_file_auto_create(void) {
     TEST_ASSERT_EQUAL(0, log_native_fs_size("/log.txt"));
 }
 
+void test_clear_truncates(void) {
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+    log_init();  // 创建 /log.txt
+    LOG_INFO("m", "before clear");
+    log_native_flush_now();
+    TEST_ASSERT_GREATER_THAN(0, log_native_fs_size("/log.txt"));
+
+    log_clear();
+    TEST_ASSERT_TRUE(log_native_fs_exists("/log.txt"));  // 文件应仍存在(空)
+    TEST_ASSERT_EQUAL(0, log_native_fs_size("/log.txt"));
+
+    // clear 后再写,功能应正常
+    LOG_INFO("m", "after clear");
+    log_native_flush_now();
+    TEST_ASSERT_GREATER_THAN(0, log_native_fs_size("/log.txt"));
+    const char* c = log_native_fs_read("/log.txt");
+    TEST_ASSERT_NOT_NULL(strstr(c, "after clear"));
+    TEST_ASSERT_NULL(strstr(c, "before clear"));
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
@@ -138,5 +159,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_set_level_persists);
     RUN_TEST(test_nvs_default);
     RUN_TEST(test_file_auto_create);
+    RUN_TEST(test_clear_truncates);
     return UNITY_END();
 }

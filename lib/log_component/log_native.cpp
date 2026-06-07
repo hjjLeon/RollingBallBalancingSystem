@@ -207,7 +207,14 @@ void log_native_flush_now() {
 void log_flush_now() { log_native_flush_now(); }
 
 void log_clear() {
-    // TODO: 后续 task 补 (清空 ring + 截断文件)
+    // 排空 ring (同步 flush)
+    log_native_flush_now();
+    // 截断文件到 0 字节
+    {
+        std::lock_guard<std::mutex> lock(g_mock_mux);
+        g_mock_fs["/log.txt"] = "";
+        g_mock_fs_write_count++;
+    }
 }
 
 #endif  // PIO_UNIT_TESTING
