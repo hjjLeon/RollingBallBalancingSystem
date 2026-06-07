@@ -41,9 +41,28 @@ void test_threshold_filter(void) {
     TEST_ASSERT_NOT_NULL(strstr(c, "and this"));
 }
 
+void test_ring_drain(void) {
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+    for (int i = 0; i < 10; i++) {
+        LOG_INFO("drain", "line-%d", i);
+    }
+    log_native_flush_now();
+    const char* c = log_native_fs_read("/log.txt");
+    const char* p0 = strstr(c, "line-0");
+    const char* p5 = strstr(c, "line-5");
+    const char* p9 = strstr(c, "line-9");
+    TEST_ASSERT_NOT_NULL(p0);
+    TEST_ASSERT_NOT_NULL(p5);
+    TEST_ASSERT_NOT_NULL(p9);
+    TEST_ASSERT_LESS_THAN(p0, p5);  // 0 在 5 前
+    TEST_ASSERT_LESS_THAN(p5, p9);  // 5 在 9 前
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
     RUN_TEST(test_threshold_filter);
+    RUN_TEST(test_ring_drain);
     return UNITY_END();
 }
