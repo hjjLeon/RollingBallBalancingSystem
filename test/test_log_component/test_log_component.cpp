@@ -240,6 +240,14 @@ void test_concurrent_set_get(void) {
     t1.join(); t2.join(); t3.join();
 }
 
+void test_init_idempotent(void) {
+    log_native_reset_all();
+    log_init();
+    log_set_level(LOG_DEBUG);
+    log_init();  // 第二次,应 no-op
+    TEST_ASSERT_EQUAL(LOG_DEBUG, log_get_level());
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
@@ -254,5 +262,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_rewind_truncates);
     RUN_TEST(test_concurrent_emit);
     RUN_TEST(test_concurrent_set_get);
+    RUN_TEST(test_init_idempotent);
     return UNITY_END();
 }
