@@ -19,7 +19,21 @@
 static config_t g_runtime;
 static config_t g_saved;
 
-void rc_init() { /* TODO Task 4 */ }
+void rc_init() {
+#ifndef PIO_UNIT_TESTING
+    if (!g_mtx) g_mtx = xSemaphoreCreateMutex();
+#endif
+
+    config_t defaults = baked_in_from_macros();
+
+    if (!fs_exists("/config.json")) {
+        { LOCK; g_runtime = defaults; g_saved = defaults; }
+        rc_save_to_fs();
+        Serial.println("[config] bootstrapped defaults to /config.json");
+        return;
+    }
+    // TODO: Task 5/6/7 — 加载与回退
+}
 config_t rc_get_snapshot() { LOCK; return g_runtime; }
 bool rc_set_from_json(const JsonObject&) { return false; /* TODO Task 7 */ }
 bool rc_save_to_fs() { return false; /* TODO Task 7 */ }

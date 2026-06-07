@@ -1,8 +1,17 @@
 #include <unity.h>
 #include "runtime_config.h"
 #include "config.h"
+#include "fs_manager.h"
 
 extern config_t baked_in_from_macros();  // 暴露供测试
+
+void setUp(void) {
+    // 确保每个测试起始 LittleFS 没有 /config.json
+    fs_delete("/config.json");
+    fs_delete("/config.json.broken");
+}
+
+void tearDown(void) {}
 
 void test_baked_in_matches_macros() {
     config_t d = baked_in_from_macros();
@@ -20,8 +29,20 @@ void test_baked_in_matches_macros() {
     TEST_ASSERT_EQUAL_DOUBLE(STATE_DECAY_PER_FRAME, d.state.decay_per_frame);
 }
 
+void test_rc_init_bootstraps_when_missing() {
+    // setUp 前应有 hook 把 LittleFS 模拟为 "没有 /config.json"
+    // （借 fs_manager native stub；如需新增，把任务挂到 fs_manager 一并改）
+    rc_init();
+    config_t s = rc_get_snapshot();
+    // 应等于 baked-in
+    TEST_ASSERT_EQUAL_DOUBLE(GEOM_R_PLATE, s.geom.r_plate_mm);
+    // TODO Task 7: 落盘断言 — 等 rc_save_to_fs 实装后再加
+    // TEST_ASSERT_TRUE(fs_exists("/config.json"));
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_baked_in_matches_macros);
+    RUN_TEST(test_rc_init_bootstraps_when_missing);
     return UNITY_END();
 }
