@@ -59,10 +59,35 @@ void test_ring_drain(void) {
     TEST_ASSERT_LESS_THAN(p5, p9);  // 5 在 9 前
 }
 
+void test_ring_overflow(void) {
+    log_native_set_millis(0);
+    log_set_level(LOG_INFO);
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+
+    // 写 200 行,每行 ~100 字节,远超 4KB ring
+    for (int i = 0; i < 200; i++) {
+        LOG_INFO("test", "line-%04d-padding-padding-padding-padding-padding", i);
+    }
+    log_native_flush_now();
+
+    // 文件应 < ring 大小 + 200 行 (因为丢老)
+    size_t sz = log_native_fs_size("/log.txt");
+    TEST_ASSERT_LESS_OR_EQUAL(4096 + 200, sz);  // = LOG_BUFFER_SIZE + 200 行 prefix
+
+    // 至少最后几行应在
+    const char* c = log_native_fs_read("/log.txt");
+    TEST_ASSERT_NOT_NULL(strstr(c, "line-0199"));
+    TEST_ASSERT_NOT_NULL(strstr(c, "line-0198"));
+    // 最早的行应不在
+    TEST_ASSERT_NULL(strstr(c, "line-0000\n"));
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
     RUN_TEST(test_threshold_filter);
     RUN_TEST(test_ring_drain);
+    RUN_TEST(test_ring_overflow);
     return UNITY_END();
 }
