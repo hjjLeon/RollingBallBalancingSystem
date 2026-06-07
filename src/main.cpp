@@ -14,6 +14,7 @@ void loop() {}
 #include "fs_manager.h"
 #include "runtime_config.h"
 #include "log.h"
+#include "trace.h"
 
 void setup() {
     Serial.begin(115200);
@@ -30,6 +31,7 @@ void setup() {
     rc_init();
 
     log_init();
+    trace_init();
 
     servo_driver_init();
     if (camera_init() != 0) {
