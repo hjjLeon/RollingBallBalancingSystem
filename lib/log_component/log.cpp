@@ -6,6 +6,7 @@
 #include "log.h"
 #include "config.h"
 #include "fs_manager.h"
+#include "tasks.h"
 #include <Arduino.h>
 #include <Preferences.h>
 #include <LittleFS.h>
