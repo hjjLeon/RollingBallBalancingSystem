@@ -149,6 +149,38 @@ void test_clear_truncates(void) {
     TEST_ASSERT_NULL(strstr(c, "before clear"));
 }
 
+void test_rewind_truncates(void) {
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+    log_init();  // creates /log.txt
+
+    // 阶段 1: 跑 25 轮,每轮 200 行 ≈ 16KB,但 ring 4KB 每轮只 flush 4KB
+    // 25 轮 × 4KB ≈ 100KB > 64KB,触发 rewind
+    for (int round = 0; round < 25; round++) {
+        for (int i = 0; i < 200; i++) {
+            LOG_INFO("big", "padding-padding-padding-padding-padding-%04d", i);
+        }
+        log_native_flush_now();
+    }
+
+    // 阶段 2: 此时文件应稳定在 ≤ 64KB + 1 行 (rewind 持续生效)
+    size_t s1 = log_native_fs_size("/log.txt");
+    TEST_ASSERT_LESS_OR_EQUAL(64 * 1024 + 256, s1);
+    TEST_ASSERT_GREATER_THAN(32 * 1024, s1);  // 不应被吞到 0
+
+    // 阶段 3: 写一行 marker,验证新内容被保留(rewind 不会删最新)
+    LOG_INFO("new", "RETAIL-MARKER-XYZ");
+    log_native_flush_now();
+    size_t s2 = log_native_fs_size("/log.txt");
+    TEST_ASSERT_LESS_OR_EQUAL(64 * 1024 + 256, s2);
+
+    // 阶段 4: 早期内容应被 truncate 掉
+    const char* c = log_native_fs_read("/log.txt");
+    TEST_ASSERT_NOT_NULL(strstr(c, "RETAIL-MARKER-XYZ"));  // 最新在
+    // 最早的几行 "padding...-0000" 应不在 (因为 rewind)
+    TEST_ASSERT_NULL(strstr(c, "padding-padding-padding-padding-padding-0000\n"));
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
@@ -160,5 +192,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_nvs_default);
     RUN_TEST(test_file_auto_create);
     RUN_TEST(test_clear_truncates);
+    RUN_TEST(test_rewind_truncates);
     return UNITY_END();
 }

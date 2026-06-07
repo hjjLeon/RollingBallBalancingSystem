@@ -201,6 +201,12 @@ void log_native_flush_now() {
         std::string& s = g_mock_fs["/log.txt"];
         s.append(tmp, n);
         g_mock_fs_write_count++;
+
+        // rewind: 保留最后 MAX 字节(已包含本次 append 的 n 字节)
+        const size_t MAX = 64 * 1024;  // = LOG_FILE_MAX_SIZE
+        if (s.size() > MAX) {
+            s = s.substr(s.size() - MAX);
+        }
     }
 }
 
