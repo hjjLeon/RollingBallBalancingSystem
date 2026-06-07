@@ -49,6 +49,13 @@ void PID::reset() {
     first_update_ = true;
 }
 
+void PID::reset_i_only() {
+    // 部分 reset：只清积分项。
+    // 保留 last_error_/last_deriv_/first_update_ 以避免下一帧微分冲击，
+    // 用于在保持 D 通道历史的同时（例如模式切换/重置 I 通道）使用。
+    integral_ = 0;
+}
+
 void PID::set_gains(double kp, double ki, double kd) { kp_=kp; ki_=ki; kd_=kd; }
 void PID::set_limits(double mn, double mx) { out_min_=mn; out_max_=mx; }
 

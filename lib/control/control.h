@@ -14,6 +14,7 @@ public:
     PID(double kp, double ki, double kd, double out_min, double out_max, double lpf_alpha);
     double update(double setpoint, double measured, double dt);
     void reset();
+    void reset_i_only();   // 清零积分，保留 last_error_/last_deriv_/first_update_
     void set_gains(double kp, double ki, double kd);
     void set_limits(double out_min, double out_max);
 private:
