@@ -20,8 +20,30 @@ void test_format(void) {
     TEST_ASSERT_NOT_NULL(strchr(content, '\n'));  // 行尾有换行
 }
 
+void test_threshold_filter(void) {
+    log_native_set_millis(0);
+    log_set_level(LOG_INFO);
+    log_native_flush_now();  // 清空 ring
+    // ring 已空但 FS 已有内容,清掉
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+
+    LOG_DEBUG("m", "should be dropped");
+    log_native_flush_now();
+    TEST_ASSERT_EQUAL(0, log_native_fs_size("/log.txt"));
+
+    log_set_level(LOG_DEBUG);
+    LOG_DEBUG("m", "should appear");
+    LOG_INFO("m", "and this");
+    log_native_flush_now();
+    const char* c = log_native_fs_read("/log.txt");
+    TEST_ASSERT_NOT_NULL(strstr(c, "should appear"));
+    TEST_ASSERT_NOT_NULL(strstr(c, "and this"));
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
+    RUN_TEST(test_threshold_filter);
     return UNITY_END();
 }
