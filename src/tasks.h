@@ -9,3 +9,4 @@ void task_camera_entry(void* arg);
 void task_control_entry(void* arg);
 void task_web_entry(void* arg);
 void task_debug_entry(void* arg);
+void task_log_entry(void* arg);

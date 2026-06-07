@@ -15,6 +15,7 @@
 #include <esp_partition.h>
 #include <freertos/task.h>
 #include "bundle_format.h"
+#include "log.h"
 
 // === CPU 使用率跟踪（idle hook 方式） ===
 static volatile unsigned long idle_tick_core0 = 0;
@@ -639,6 +640,78 @@ static void handle_api_ota_reboot(WebServer& server) {
     ESP.restart();
 }
 
+// === 日志 API ===
+static void handle_api_logs_content(WebServer& server) {
+    if (!fs_exists(LOG_FILE_PATH)) {
+        server.send(404, "application/json", "{\"error\":\"no log file\"}");
+        return;
+    }
+    String body = fs_read(LOG_FILE_PATH);
+    server.send(200, "text/plain", body);
+}
+
+static void handle_api_logs_download(WebServer& server) {
+    if (!fs_exists(LOG_FILE_PATH)) {
+        server.send(404, "application/json", "{\"ok\":false,\"error\":\"no log file\"}");
+        return;
+    }
+    String body = fs_read(LOG_FILE_PATH);
+    server.sendHeader("Content-Disposition",
+                      "attachment; filename=\"" LOG_FILE_NAME "\"");
+    server.send(200, "application/octet-stream", body);
+}
+
+static void handle_api_logs_clear(WebServer& server) {
+    // log_clear 内部已处理 flush → delete → create 顺序
+    log_clear();
+    server.send(200, "application/json", "{\"ok\":true}");
+}
+
+static void handle_api_logs_level_get(WebServer& server) {
+    LogLevel l = log_get_level();
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"level\":\"%s\",\"value\":%d}", log_level_str(l), (int)l);
+    server.send(200, "application/json", buf);
+}
+
+static void handle_api_logs_level_post(WebServer& server) {
+    String lvl = server.arg("level");
+    if (lvl.length() == 0 && server.hasArg("plain")) {
+        StaticJsonDocument<64> doc;
+        if (deserializeJson(doc, server.arg("plain"))) {
+            server.send(400, "application/json", "{\"error\":\"bad json\"}");
+            return;
+        }
+        lvl = doc["level"].as<String>();
+    }
+    LogLevel new_lvl;
+    if      (lvl == "DEBUG") new_lvl = LOG_DEBUG;
+    else if (lvl == "INFO")  new_lvl = LOG_INFO;
+    else if (lvl == "WARN")  new_lvl = LOG_WARN;
+    else if (lvl == "ERROR") new_lvl = LOG_ERROR;
+    else { server.send(400, "application/json", "{\"error\":\"bad level\"}"); return; }
+    log_set_level(new_lvl);
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"level\":\"%s\"}", log_level_str(new_lvl));
+    server.send(200, "application/json", buf);
+}
+
+static void handle_api_fs_download(WebServer& server) {
+    String fname = server.arg("f");
+    if (fname.length() == 0 || fname.indexOf('/') >= 0 || fname.indexOf("..") >= 0) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad filename\"}");
+        return;
+    }
+    String path = "/" + fname;
+    if (!fs_exists(path.c_str())) {
+        server.send(404, "application/json", "{\"ok\":false,\"error\":\"not found\"}");
+        return;
+    }
+    String body = fs_read(path.c_str());
+    server.sendHeader("Content-Disposition", "attachment; filename=\"" + fname + "\"");
+    server.send(200, "application/octet-stream", body);
+}
+
 // --- 统一注册 ---
 void web_api_register(WebServer& server) {
     server.on("/api/sysinfo", HTTP_GET, [&server]() {
@@ -679,4 +752,10 @@ void web_api_register(WebServer& server) {
     server.on("/api/ota/reboot", HTTP_POST, [&server]() {
         handle_api_ota_reboot(server);
     });
+    server.on("/api/logs/content", HTTP_GET, [&server]() { handle_api_logs_content(server); });
+    server.on("/api/logs/download", HTTP_GET, [&server]() { handle_api_logs_download(server); });
+    server.on("/api/logs/clear", HTTP_POST, [&server]() { handle_api_logs_clear(server); });
+    server.on("/api/logs/level", HTTP_GET, [&server]() { handle_api_logs_level_get(server); });
+    server.on("/api/logs/level", HTTP_POST, [&server]() { handle_api_logs_level_post(server); });
+    server.on("/api/fs/download", HTTP_GET, [&server]() { handle_api_fs_download(server); });
 }

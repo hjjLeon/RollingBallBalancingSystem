@@ -8,6 +8,7 @@
 #include "debug.h"
 #include "web_stream.h"
 #include "config.h"
+#include "log.h"
 
 SemaphoreHandle_t sem_frame_ready = nullptr;
 TaskHandle_t camera_task_handle = nullptr;

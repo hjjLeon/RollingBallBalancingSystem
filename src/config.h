@@ -85,3 +85,16 @@
 
 // === 打包 OTA 格式（由 lib/bundle_format 定义） ===
 #include "bundle_format.h"
+
+// === 日志组件 ===
+#define LOG_FILE_PATH        "/log.txt"
+#define LOG_FILE_NAME        "log.txt"
+#define LOG_FILE_MAX_SIZE    (64 * 1024)
+#define LOG_BUFFER_SIZE      (4 * 1024)
+#define LOG_LINE_MAX         256
+#define LOG_FLUSH_MS         2000
+#define LOG_TASK_STACK       2048
+#define LOG_TASK_PRIO        1
+#define LOG_LEVEL_DEFAULT    LOG_INFO
+#define LOG_NVS_NAMESPACE    "log"
+#define LOG_NVS_KEY_LEVEL    "level"

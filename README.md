@@ -86,6 +86,7 @@ pio test -e native -f test_fs_manager
 | 系统信息 | `/panel_sysinfo` | 固件版本、CPU/内存/Flash/文件系统/网络状态 |
 | 文件管理 | `/panel_files` | LittleFS 文件浏览器（上传/下载/删除） |
 | 固件更新 | `/panel_ota` | Web OTA 固件上传 + 手动确认重启 |
+| 日志 | `/panel_log` | 运行时日志查看/下载/清空 + 级别切换 |
 
 ## HTTP API
 
@@ -129,6 +130,34 @@ Content-Type: multipart/form-data  (field: "f" = 文件名)
 → {"ok":true}
 ```
 
+### 日志
+
+```
+GET  /api/logs/content
+→ text/plain 全文
+
+GET  /api/logs/download
+→ application/octet-stream (Content-Disposition: attachment; filename="log.txt")
+
+POST /api/logs/clear
+→ {"ok":true}
+
+GET  /api/logs/level
+→ {"level":"INFO","value":1}
+
+POST /api/logs/level
+Content-Type: application/json
+Body: {"level":"DEBUG"}
+→ {"ok":true,"level":"DEBUG"}
+```
+
+### 文件下载
+
+```
+GET  /api/fs/download?f=<name>
+→ 文件内容(浏览器保存为 <name>)
+```
+
 ### OTA 固件更新
 
 ```
@@ -157,13 +186,16 @@ Content-Type: multipart/x-mixed-replace; boundary=FRAME
 │   ├── panel_sysinfo.htm  # 系统信息面板
 │   ├── panel_files.htm    # 文件管理面板
 │   ├── panel_ota.htm      # 固件更新面板
+│   ├── panel_log.htm      # 日志面板
+│   ├── download.js        # 通用文件下载 helper
 │   └── style.css          # 共用样式
 ├── lib/                   # 平台无关模块（均支持 native 测试）
 │   ├── fs_manager/        # LittleFS 封装（native POSIX 后端 + ESP32 LittleFS 后端）
 │   ├── servo_driver/      # 舵机驱动
 │   ├── vision/            # 球位置视觉检测
 │   ├── control/           # PID 控制器 + 逆运动学
-│   └── state/             # 状态机
+│   ├── state/             # 状态机
+│   └── log_component/     # 运行时日志 (ring + writer + NVS)
 ├── src/                   # ESP32 应用层
 │   ├── main.cpp           # 入口（挂载 LittleFS、创建 FreeRTOS 任务）
 │   ├── tasks.h/cpp        # FreeRTOS 任务定义
