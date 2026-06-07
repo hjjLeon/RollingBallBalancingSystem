@@ -1,5 +1,6 @@
 #include <unity.h>
 #include <cstring>
+#include <thread>
 #include "log.h"
 #include "log_native.h"
 
@@ -181,6 +182,35 @@ void test_rewind_truncates(void) {
     TEST_ASSERT_NULL(strstr(c, "padding-padding-padding-padding-padding-0000\n"));
 }
 
+void test_concurrent_emit(void) {
+    log_native_reset_all();
+    log_set_level(LOG_INFO);
+
+    auto worker = [](int tid) {
+        for (int i = 0; i < 1000; i++) {
+            LOG_INFO("t", "[%d-%04d]", tid, i);
+        }
+    };
+
+    std::thread t1(worker, 1);
+    std::thread t2(worker, 2);
+    std::thread t3(worker, 3);
+    std::thread t4(worker, 4);
+    t1.join(); t2.join(); t3.join(); t4.join();
+    log_native_flush_now();
+
+    size_t sz = log_native_fs_size("/log.txt");
+    // 4000 行 × ~40 字节 = 160KB,远超 4KB ring,会有大量 drop
+    // 但 flush 后文件应包含最新的一部分
+    TEST_ASSERT_GREATER_THAN(0, sz);
+    TEST_ASSERT_LESS_OR_EQUAL(64 * 1024 + 256, sz);
+
+    // 序号 0999 应在 (最新行)
+    const char* c = log_native_fs_read("/log.txt");
+    TEST_ASSERT_NOT_NULL(strstr(c, "[4-0999]"));
+    TEST_ASSERT_NOT_NULL(strstr(c, "[3-0999]"));
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format);
@@ -193,5 +223,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_file_auto_create);
     RUN_TEST(test_clear_truncates);
     RUN_TEST(test_rewind_truncates);
+    RUN_TEST(test_concurrent_emit);
     return UNITY_END();
 }
