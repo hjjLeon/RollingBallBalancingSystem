@@ -121,8 +121,39 @@ void log_init() {
 }
 
 void log_emit(LogLevel lvl, const char* module, const char* fmt, ...) {
-    // TODO: 后续 task 补
-    (void)lvl; (void)module; (void)fmt;
+    if (g_log_disabled) return;
+    if ((int)lvl < (int)g_log_threshold) return;  // 宏已短路,这里是双保险
+
+    char line[256];  // = LOG_LINE_MAX
+    int prefix = snprintf(line, sizeof(line), "[t=%lums] [%s] [%s] ",
+                          (unsigned long)g_mock_millis,
+                          log_level_str(lvl), module);
+    if (prefix < 0 || prefix >= (int)sizeof(line)) return;
+
+    va_list ap;
+    va_start(ap, fmt);
+    int body = vsnprintf(line + prefix, sizeof(line) - prefix, fmt, ap);
+    va_end(ap);
+    if (body < 0) return;
+    size_t total = (size_t)prefix + (size_t)body;
+    if (total >= sizeof(line)) total = sizeof(line) - 1;
+    line[total++] = '\n';
+    line[total] = '\0';
+
+    // 临界区写 ring
+    {
+        std::lock_guard<std::mutex> lock(g_mock_mux);
+        if (g_ring_used + total > sizeof(g_ring)) {
+            size_t drop = (g_ring_used + total) - sizeof(g_ring);
+            g_ring_head = (g_ring_head + drop) % sizeof(g_ring);
+            g_ring_used -= drop;
+            g_dropped_lines++;
+        }
+        for (size_t i = 0; i < total; i++) {
+            g_ring[(g_ring_head + g_ring_used) % sizeof(g_ring)] = line[i];
+        }
+        g_ring_used += total;
+    }
 }
 
 LogLevel log_get_level() { return g_log_threshold; }
@@ -133,7 +164,26 @@ void log_set_level(LogLevel l) {
 }
 
 void log_native_flush_now() {
-    // TODO: 后续 task 补
+    char tmp[sizeof(g_ring)];
+    size_t n;
+    {
+        std::lock_guard<std::mutex> lock(g_mock_mux);
+        for (size_t i = 0; i < g_ring_used; i++) {
+            tmp[i] = g_ring[(g_ring_head + i) % sizeof(g_ring)];
+        }
+        n = g_ring_used;
+        g_ring_head = 0;
+        g_ring_used = 0;
+    }
+    if (n == 0) return;
+
+    // append
+    {
+        std::lock_guard<std::mutex> lock(g_mock_mux);
+        std::string& s = g_mock_fs["/log.txt"];
+        s.append(tmp, n);
+        g_mock_fs_write_count++;
+    }
 }
 
 void log_flush_now() { log_native_flush_now(); }
