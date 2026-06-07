@@ -6,7 +6,7 @@ volatile SystemState g_state = SystemState::INIT;
 const char* state_name(SystemState s) {
     switch (s) {
         case SystemState::INIT: return "INIT";
-        case SystemState::CALIBRATE: return "CALIBRATE";
+        case SystemState::WARMUP: return "WARMUP";
         case SystemState::BALANCE: return "BALANCE";
         case SystemState::FAULT: return "FAULT";
         case SystemState::NO_BALL: return "NO_BALL";
@@ -17,9 +17,9 @@ const char* state_name(SystemState s) {
 SystemState state_transition(SystemState current, const StateInput& in) {
     switch (current) {
         case SystemState::INIT:
-            return in.ball_found ? SystemState::CALIBRATE : SystemState::INIT;
-        case SystemState::CALIBRATE:
-            return in.ball_found ? SystemState::BALANCE : SystemState::CALIBRATE;
+            return in.ball_found ? SystemState::WARMUP : SystemState::INIT;
+        case SystemState::WARMUP:
+            return in.ball_found ? SystemState::BALANCE : SystemState::WARMUP;
         case SystemState::BALANCE:
             if (!in.ball_found && in.no_ball_frames >= STATE_FRAMES_NO_BALL) {
                 return SystemState::NO_BALL;

@@ -2,7 +2,7 @@
 
 enum class SystemState {
     INIT,
-    CALIBRATE,
+    WARMUP,
     BALANCE,
     FAULT,
     NO_BALL

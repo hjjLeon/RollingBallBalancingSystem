@@ -5,14 +5,14 @@
 void setUp(void) {}
 void tearDown(void) {}
 
-void test_init_to_calibrate_on_ball_found(void) {
+void test_init_to_warmup_on_ball_found(void) {
     StateInput in = {true, true, 0, 0};
-    TEST_ASSERT_EQUAL(SystemState::CALIBRATE, state_transition(SystemState::INIT, in));
+    TEST_ASSERT_EQUAL(SystemState::WARMUP, state_transition(SystemState::INIT, in));
 }
 
-void test_calibrate_to_balance_on_ball(void) {
+void test_warmup_to_balance_on_ball(void) {
     StateInput in = {true, true, 0, 0};
-    TEST_ASSERT_EQUAL(SystemState::BALANCE, state_transition(SystemState::CALIBRATE, in));
+    TEST_ASSERT_EQUAL(SystemState::BALANCE, state_transition(SystemState::WARMUP, in));
 }
 
 void test_balance_to_fault_after_out_of_bounds(void) {
@@ -37,8 +37,8 @@ void test_fault_to_balance_on_recovery(void) {
 
 int main(int argc, char **argv) {
     UNITY_BEGIN();
-    RUN_TEST(test_init_to_calibrate_on_ball_found);
-    RUN_TEST(test_calibrate_to_balance_on_ball);
+    RUN_TEST(test_init_to_warmup_on_ball_found);
+    RUN_TEST(test_warmup_to_balance_on_ball);
     RUN_TEST(test_balance_to_fault_after_out_of_bounds);
     RUN_TEST(test_balance_to_no_ball_after_threshold);
     RUN_TEST(test_no_ball_to_balance_on_recovery);
